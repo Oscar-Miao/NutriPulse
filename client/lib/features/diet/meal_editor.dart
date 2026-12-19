@@ -139,10 +139,11 @@ class MealEditor extends StatefulWidget {
 }
 
 class _MealEditorState extends State<MealEditor> {
+  late Json? original = widget.original;
   final form = GlobalKey<FormState>();
   late final items =
       (widget.initialItems ??
-              widget.original?.rows('items') ??
+              original?.rows('items') ??
               [
                 <String, dynamic>{'amount': 100, 'unit': 'g'},
               ])
@@ -150,7 +151,7 @@ class _MealEditorState extends State<MealEditor> {
           .toList();
   late String meal = widget.mealType;
   late String status = widget.original?.s('status') ?? 'CONSUMED';
-  bool busy = false, locked = false;
+  bool busy = false, locked = false, conflict = false;
   String? error;
   PendingWrite? pending;
   @override
@@ -176,8 +177,11 @@ class _MealEditorState extends State<MealEditor> {
       locked = true;
     });
     try {
-      if (widget.original != null) {
-        await app.api.patch('/meals/${widget.original!['id']}', body);
+      if (original != null) {
+        await app.api.patch('/meals/${original!['id']}', {
+          ...body,
+          'version': original!['version'],
+        });
         app.refresh();
       } else if (widget.scanId != null) {
         await app.api.post('/food-scans/${widget.scanId}/confirm', body);
@@ -189,7 +193,43 @@ class _MealEditorState extends State<MealEditor> {
       }
       if (mounted) Navigator.pop(context);
     } on Exception catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) {
+        setState(() {
+          error = e.toString();
+          conflict = e is ApiException && e.code == 'VERSION_CONFLICT';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> reload() async {
+    if (!await confirm(context, '重新读取最新餐食？', '当前未保存的输入将被替换。')) return;
+    if (!mounted) return;
+    final app = AppScope.of(context);
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final latest = await app.api.get('/meals/${original!['id']}');
+      if (!mounted) return;
+      setState(() {
+        for (final item in items) {
+          item.dispose();
+        }
+        items.clear();
+        items.addAll(latest.rows('items').map(FoodFields.new));
+        original = latest;
+        meal = latest.s('meal_type');
+        status = latest.s('status');
+        locked = false;
+        conflict = false;
+      });
+      app.refresh();
+    } on Exception catch (failure) {
+      if (mounted) setState(() => error = failure.toString());
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -258,6 +298,7 @@ class _MealEditorState extends State<MealEditor> {
                       children: [
                         Expanded(
                           child: DropdownButtonFormField<String>(
+                            key: ValueKey('meal-$meal'),
                             isExpanded: true,
                             initialValue: meal,
                             decoration: const InputDecoration(labelText: '餐次'),
@@ -275,6 +316,7 @@ class _MealEditorState extends State<MealEditor> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: DropdownButtonFormField<String>(
+                            key: ValueKey('status-$status'),
                             isExpanded: true,
                             initialValue: status,
                             decoration: const InputDecoration(
@@ -481,13 +523,17 @@ class _MealEditorState extends State<MealEditor> {
                 ),
               ),
               if (error != null) note(error!, color: P.red),
+              if (conflict) ...[
+                note('当前输入仍保留，请读取最新餐食后再编辑。'),
+                if (original != null) action('重新读取并替换表单', busy ? null : reload),
+              ],
               action(
                 busy
                     ? '正在保存…'
                     : error != null
                     ? '使用原内容重试'
                     : '确认并保存',
-                busy ? null : save,
+                busy || conflict ? null : save,
               ),
             ],
           ),

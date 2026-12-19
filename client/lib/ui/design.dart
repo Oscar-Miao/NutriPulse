@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import '../core/api.dart';
 import '../core/data.dart';
 
 abstract final class P {
   static const green = Color(0xFF2ECC71),
+      carb = Color(0xFFE58B45),
       red = Color(0xFFFF5252),
       blue = Color(0xFF3498DB),
       yellow = Color(0xFFF1C40F),
@@ -90,13 +92,25 @@ class Panel extends StatelessWidget {
 class PageBody extends StatelessWidget {
   final List<Widget> children;
   final Future<void> Function()? refresh;
-  const PageBody({super.key, required this.children, this.refresh});
+  final bool readOnly;
+  const PageBody({
+    super.key,
+    required this.children,
+    this.refresh,
+    this.readOnly = false,
+  });
   @override
   Widget build(BuildContext context) {
     final body = ListView(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 96),
       physics: const AlwaysScrollableScrollPhysics(),
-      children: children,
+      children: readOnly
+          ? children
+                .map(
+                  (child) => ExcludeFocus(child: AbsorbPointer(child: child)),
+                )
+                .toList()
+          : children,
     );
     return refresh == null
         ? body
@@ -257,11 +271,28 @@ Widget banner(
 void message(BuildContext context, Object value) => ScaffoldMessenger.of(
   context,
 ).showSnackBar(SnackBar(content: Text(value.toString())));
-Future<void> runTask(BuildContext context, Future<void> Function() task) async {
+Future<void> runTask(
+  BuildContext context,
+  Future<void> Function() task, {
+  VoidCallback? onConflict,
+  String conflictLabel = '读取最新数据',
+}) async {
   try {
     await task();
   } on Exception catch (error) {
-    if (context.mounted) message(context, error);
+    if (!context.mounted) return;
+    if (error is ApiException &&
+        error.code == 'VERSION_CONFLICT' &&
+        onConflict != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.toString()),
+          action: SnackBarAction(label: conflictLabel, onPressed: onConflict),
+        ),
+      );
+    } else {
+      message(context, error);
+    }
   }
 }
 

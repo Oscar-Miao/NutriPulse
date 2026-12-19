@@ -2,6 +2,7 @@ package com.example.appdemo.core.device_adapters
 
 import android.content.Context
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
@@ -9,6 +10,9 @@ import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.response.ReadRecordsResponse
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
@@ -25,6 +29,12 @@ object HealthConnectAdapter {
         HealthPermission.getReadPermission(WeightRecord::class),
         HealthPermission.getReadPermission(BodyFatRecord::class),
     )
+
+    fun requestedPermissions(context: Context): Set<String> {
+        val features = HealthConnectClient.getOrCreate(context).features
+        return if (features.getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY) == HealthConnectFeatures.FEATURE_STATUS_AVAILABLE)
+            permissions + HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY else permissions
+    }
 
     suspend fun readRecentSamples(context: Context, granted: Set<String>,
                                   anchorDay: LocalDate): JSONArray {
@@ -81,31 +91,12 @@ object HealthConnectAdapter {
                 if (pages > 100) throw IllegalStateException("健康数据超过单次可同步上限，请缩短时间范围")
             } while (!token.isNullOrBlank())
         }
-        if (granted.contains(HealthPermission.getReadPermission(WeightRecord::class))) {
-            val weights = client.readRecords(ReadRecordsRequest(WeightRecord::class,
-                timeRangeFilter = TimeRangeFilter.between(start, end), pageSize = 1000))
-            for (record in weights.records.groupBy { it.time.atZone(zone).toLocalDate() }
-                    .values.mapNotNull { daily -> daily.maxByOrNull { it.time } }) {
-                val day = record.time.atZone(zone).toLocalDate()
-                result.put(sample("hc-weight-${record.metadata.id}", "body_weight", day,
-                    record.weight.inKilograms, record.time.toString()))
-            }
-        }
-        if (granted.contains(HealthPermission.getReadPermission(BodyFatRecord::class))) {
-            val bodyFats = client.readRecords(ReadRecordsRequest(BodyFatRecord::class,
-                timeRangeFilter = TimeRangeFilter.between(start, end), pageSize = 1000))
-            for (record in bodyFats.records.groupBy { it.time.atZone(zone).toLocalDate() }
-                    .values.mapNotNull { daily -> daily.maxByOrNull { it.time } }) {
-                val day = record.time.atZone(zone).toLocalDate()
-                result.put(sample("hc-fat-${record.metadata.id}", "body_fat", day,
-                    record.percentage.value, record.time.toString()))
-            }
-        }
         if (granted.contains(HealthPermission.getReadPermission(HeartRateRecord::class))) {
-            val heartRates = client.readRecords(ReadRecordsRequest(HeartRateRecord::class,
-                timeRangeFilter = TimeRangeFilter.between(java.time.Instant.now().minusSeconds(7200),
-                    java.time.Instant.now()), pageSize = 1000))
-            val recent = heartRates.records.flatMap { it.samples }.maxByOrNull { it.time }
+            val heartEnd = java.time.Instant.now()
+            val heartStart = heartEnd.minusSeconds(7200)
+            val heartRates = readAll { page -> client.readRecords(ReadRecordsRequest(HeartRateRecord::class,
+                timeRangeFilter = TimeRangeFilter.between(heartStart, heartEnd), pageSize = 500, pageToken = page)) }
+            val recent = heartRates.flatMap { it.samples }.maxByOrNull { it.time }
             if (recent != null) {
                 val day = recent.time.atZone(zone).toLocalDate()
                 result.put(sample("hc-heart-$day", "heart_rate", day,
@@ -114,6 +105,36 @@ object HealthConnectAdapter {
         }
         return result
     }
+
+    internal suspend fun <T : Record> readAll(readPage: suspend (String?) -> ReadRecordsResponse<T>): List<T> {
+        val records = mutableListOf<T>()
+        var token: String? = null
+        do {
+            val page = readPage(token)
+            records.addAll(page.records)
+            token = page.pageToken
+        } while (!token.isNullOrEmpty())
+        return records
+    }
+
+    internal fun weightSample(record: WeightRecord) = sample(
+        "hc-weight-${record.metadata.id}", "body_weight", record.time.atZone(UserCalendar.zone).toLocalDate(),
+        record.weight.inKilograms, record.time.toString()).put("source_metadata", source(record.metadata))
+
+    internal fun fatSample(record: BodyFatRecord) = sample(
+        "hc-fat-${record.metadata.id}", "body_fat", record.time.atZone(UserCalendar.zone).toLocalDate(),
+        record.percentage.value, record.time.toString()).put("source_metadata", source(record.metadata))
+
+    private fun source(metadata: Metadata) = JSONObject()
+        .put("record_id", metadata.id.ifEmpty { null } ?: JSONObject.NULL)
+        .put("app_id", metadata.dataOrigin.packageName.ifEmpty { null } ?: JSONObject.NULL)
+        .put("last_modified_at", metadata.lastModifiedTime.toString())
+        .put("client_record_id", metadata.clientRecordId ?: JSONObject.NULL)
+        .put("client_record_version", metadata.clientRecordVersion)
+        .put("recording_method", metadata.recordingMethod)
+        .put("device", metadata.device?.let { device -> JSONObject()
+            .put("type", device.type).put("manufacturer", device.manufacturer ?: JSONObject.NULL)
+            .put("model", device.model ?: JSONObject.NULL) } ?: JSONObject.NULL)
 
     private fun sample(id: String, type: String, date: LocalDate, value: Double,
                        time: String, endTime: String? = null) =

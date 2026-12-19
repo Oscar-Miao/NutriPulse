@@ -15,20 +15,31 @@ from app.application.analytics import report as analytics_report
 from app.application.fitness import service as fitness
 from app.application.fitness import recovery as fitness_recovery
 from app.application.fitness import device as devices
+from app.application.fitness import body_history as device_body_history
+from app.application.fitness import body_sync as device_body_sync
 from app.application.fitness import conflicts as fitness_conflicts
 from app.application.nutrition import service as nutrition
 from app.application.nutrition import scan as food_scan
 from app.application.profile import service as profile
 from app.application.profile import privacy
+from app.application.profile import avatar as profile_avatar
+from app.application.profile import data_policy
+from app.application.profile import metabolism as metabolism_settings
+from app.application.profile import calibration as metabolic_calibration
+from app.infrastructure.agent import chat_memory
+from app.infrastructure.agent.sharing import POLICY_LOCK
 from app.application.recommendation import service as recommendation
 from app.application.recommendation import chat as food_chat
 from app.infrastructure.db.database import connect, migrate, transaction
 from app.infrastructure.db.seed import seed
 from app.infrastructure.content.feed import refresh_feed, public_articles
 from app.infrastructure.auth.pairing import PairingManager
-from app.workers.scheduler import start_backup_worker, start_feed_worker
-from app.shared.errors import ApiError
-from app.shared.observability import record_request, recent_requests
+from app.workers.scheduler import start_backup_worker, start_feed_worker, start_retention_worker
+from app.workers.outbox import start_outbox_worker
+from app.workers.agent_tasks import AgentTasks, get_task
+from app.infrastructure.agent.operation import ACTIVE
+from app.shared.errors import ApiError, require
+from app.shared.observability import log_failure, record_request, recent_requests
 from app.shared.util import new_id, today
 
 
@@ -117,27 +128,36 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urlparse(self.path)
             path = parsed.path
-            query = {k: v[-1] for k, v in parse_qs(parsed.query).items()}
+            query = {k: v[-1] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
             if path not in ("/health", "/api/v1/health") and not (
                     method == "POST" and path == "/api/v1/auth/pair"):
                 self._authorized(admin_only=path == "/api/v1/auth/pair-code")
-            body = self._body() if method in ("POST", "PUT", "PATCH") else {}
+            body = self._body() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
+            stream = re.fullmatch(r'/api/v1/agent/tasks/([0-9a-f]{32})/events', path)
+            if method == 'GET' and stream:
+                get_task(stream[1])
+                status = 200
+                self._stream_agent(stream[1], request_id)
+                return
             if method == "POST" and path == "/api/v1/reports":
                 pdf = analytics_report.build_report(body)
                 self._send_pdf(pdf, request_id, body.get("period", "week"), body.get("end") or today())
                 status = 200
                 return
-            data, status = self._route(method, path, query, body)
+            data, status = self._route(method, path, query, body, request_id)
             self._send(status, {"data": data, "request_id": request_id}, request_id)
         except ApiError as exc:
             status = exc.status
             error_code = exc.code
+            if exc.status >= 500:
+                log_failure("HTTP service failure", exc, request_id=request_id)
             self._send(exc.status, {"code": exc.code, "message": exc.message,
                                     "request_id": request_id, "retryable": exc.status >= 500}, request_id)
         except Exception as exc:
             status = 500
             error_code = "INTERNAL_ERROR"
             exception_type = type(exc).__name__
+            log_failure("HTTP internal failure", exc, request_id=request_id)
             self._send(500, {"code": "INTERNAL_ERROR", "message": "服务暂不可用",
                              "request_id": request_id, "retryable": True}, request_id)
         finally:
@@ -145,7 +165,47 @@ class Handler(BaseHTTPRequestHandler):
                            (time.perf_counter() - started) * 1000,
                            error_code, exception_type)
 
-    def _route(self, method: str, path: str, query: dict, body: dict):
+    def _stream_agent(self, task_id: str, request_id: str) -> None:
+        manager = self.server.agent_tasks
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Request-Id', request_id)
+        self.send_header('X-Accel-Buffering', 'no')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.close_connection = True
+        self.connection.settimeout(10)
+        previous = None
+        try:
+            while True:
+                with manager.changed:
+                    revision = manager.revision
+                try:
+                    snapshot = get_task(task_id)
+                except ApiError as error:
+                    # Erasure may remove a task while the stream is open.
+                    snapshot = {'id': task_id, 'status': 'FAILED',
+                                'error_code': error.code, 'error_message': error.message}
+                if snapshot['status'] != previous:
+                    event = 'state' if snapshot['status'] in ACTIVE else (
+                        'result' if snapshot['status'] == 'SUCCEEDED' else 'error')
+                    frame = f'event: {event}\ndata: {json.dumps(snapshot, ensure_ascii=False)}\n\n'
+                    previous = snapshot['status']
+                else:
+                    frame = ': keep-alive\n\n'
+                self.wfile.write(frame.encode('utf-8'))
+                self.wfile.flush()
+                if snapshot['status'] not in ACTIVE:
+                    return
+                with manager.changed:
+                    if manager.revision == revision:
+                        manager.changed.wait(timeout=5)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+            # A disconnected observer must not leave a chargeable model call running.
+            manager.stop(task_id)
+
+    def _route(self, method: str, path: str, query: dict, body: dict, request_id: str):
         if method == "GET" and path in ("/health", "/api/v1/health"):
             with connect() as db:
                 db.execute("SELECT 1").fetchone()
@@ -175,25 +235,67 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 raise ApiError("VALIDATION_ERROR", "limit 必须是 1-500 的整数")
         if method == "GET" and path == "/profile":
-            return profile.get_profile(), 200
+            include_avatar = query.get('include_avatar', 'false')
+            require(include_avatar in ('true', 'false'), '头像读取参数须为 true 或 false')
+            return profile.get_profile(include_avatar_image=include_avatar == 'true'), 200
+        if method == 'GET' and path == '/profile/avatar':
+            return profile_avatar.get(), 200
+        if method == 'POST' and path == '/profile/avatar':
+            return profile_avatar.update(body, self.headers.get('Idempotency-Key')), 200
+        if method == 'GET' and path == '/profile/fields':
+            from app.application.profile import provenance
+            return provenance.current(), 200
+        if method == 'POST' and path == '/profile/fields/review':
+            from app.application.profile import provenance
+            return provenance.review(body), 200
+        if method == 'GET' and path == '/profile/fields/history':
+            from app.application.profile import provenance
+            return provenance.history(query.get('field'), query.get('limit', '20'), query.get('offset', '0')), 200
         if method == "PUT" and path == "/profile":
             return profile.update_profile(body), 200
+        if method == 'POST' and path == '/metabolism/preview':
+            return metabolism_settings.preview(body), 200
+        if method == 'PUT' and path == '/metabolism':
+            return metabolism_settings.update(body), 200
+        if method == 'GET' and path == '/metabolism/calibrations':
+            return metabolic_calibration.history(), 200
+        if method == 'POST' and path == '/metabolism/calibrations/preview':
+            return metabolic_calibration.preview(body), 200
+        if method == 'POST' and path == '/metabolism/calibrations':
+            return metabolic_calibration.apply(body), 200
+        calibration_match = re.fullmatch(r'/metabolism/calibrations/([0-9a-f]{32})', path)
+        if method == 'GET' and calibration_match:
+            return metabolic_calibration.detail(calibration_match[1]), 200
         if method == "PUT" and path == "/training-profile":
             return profile.set_training_profile(body), 200
+        if method == 'POST' and path == '/measurements/preview':
+            return profile.preview_measurement(body), 200
         if method == "POST" and path == "/measurements":
-            return profile.add_measurement(body), 201
+            return profile.add_measurement(body, self.headers.get('Idempotency-Key')), 201
+        if method == 'GET' and path == '/measurements':
+            require('offset' not in query, '测量历史已改用 cursor，请重新读取第一页')
+            return profile.list_measurements(query.get('limit', '50'), query.get('cursor')), 200
         if method == "POST" and path == "/goals":
             return profile.set_goal(body), 201
         if method == "POST" and path == "/goals/preview":
             return profile.preview_goal(body), 200
         if method == "PUT" and path == "/preferences":
             return profile.set_preferences(body), 200
+        if method == 'GET' and path == '/preferences/catalog':
+            return profile.preferences_catalog(), 200
+        if method == 'POST' and path == '/preferences/preview':
+            return profile.preview_preferences(body), 200
         if method == "GET" and path == "/privacy/export":
             return privacy.export_data(query.get("category", "all")), 200
+        if method == 'GET' and path == '/privacy/settings':
+            return data_policy.get_settings(), 200
+        if method == 'PUT' and path == '/privacy/settings':
+            return data_policy.update_settings(body, on_change=self.server.agent_tasks.cancel_all), 200
         if method == "GET" and path == "/privacy/delete-preview":
             return privacy.deletion_preview(query.get("category", "all")), 200
         if method == "POST" and path == "/privacy/delete":
-            result = privacy.delete_data(body.get("category"), body.get("confirmation_phrase"))
+            result = privacy.delete_data(body.get("category"), body.get("confirmation_phrase"),
+                                         before_delete=self.server.agent_tasks.cancel_all)
             if body.get("category") == "all":
                 pairing = getattr(self.server, "pairing", None)
                 if pairing is not None:
@@ -211,18 +313,20 @@ class Handler(BaseHTTPRequestHandler):
         if match and method == "GET":
             return nutrition.get_meal(match[1]), 200
         if match and method == "PATCH":
-            return nutrition.update_meal(match[1], body), 200
+            return nutrition.update_meal(match[1], body, request_id=request_id), 200
         if match and method == "POST":
             # HttpURLConnection on Android does not reliably support PATCH.
-            return nutrition.update_meal(match[1], body), 200
+            return nutrition.update_meal(match[1], body, request_id=request_id), 200
         if match and method == "DELETE":
-            return nutrition.delete_meal(match[1]), 200
+            return nutrition.delete_meal(match[1], body, request_id=request_id), 200
         match = re.fullmatch(r"/meals/([0-9a-f]{32})/restore", path)
         if match and method == "POST":
-            return nutrition.restore_meal(match[1]), 200
+            return nutrition.restore_meal(match[1], body, request_id=request_id), 200
         if method == "POST" and path == "/water-logs":
             return nutrition.add_water(body, self.headers.get("Idempotency-Key")), 201
         match = re.fullmatch(r"/water-logs/days/(\d{4}-\d{2}-\d{2})", path)
+        if match and method == 'GET':
+            return nutrition.get_water_day(match[1]), 200
         if match and method == "PUT":
             return nutrition.set_water_total(match[1], body), 200
         if method == "POST" and path == "/food-scans":
@@ -239,7 +343,11 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/exercises":
             return fitness.list_exercises(), 200
         if method == "GET" and path == "/training-plans":
-            return fitness.list_plans(query.get("level"), query.get("goal_type")), 200
+            personal = query.get('profile', 'false')
+            require(personal in ('true', 'false'), '个人计划筛选须为 true 或 false')
+            return fitness.list_plans(query.get("level"), query.get("goal_type"), personal == 'true'), 200
+        if method == 'GET' and path == '/training-profile/catalog':
+            return profile.training_catalog(), 200
         if method == "GET" and path == "/devices":
             return devices.connections(), 200
         if method == "POST" and path == "/devices":
@@ -252,7 +360,17 @@ class Handler(BaseHTTPRequestHandler):
             return fitness_conflicts.resolve_conflict(match[1], body.get("resolution")), 200
         match = re.fullmatch(r"/devices/([0-9a-f]{32})/samples", path)
         if match and method == "POST":
-            return devices.import_samples(match[1], body), 201
+            return devices.import_samples(match[1], body, self.headers.get('Idempotency-Key')), 201
+        match = re.fullmatch(r'/devices/([0-9a-f]{32})/body-sync', path)
+        if match and method == 'GET':
+            return device_body_sync.context(match[1]), 200
+        match = re.fullmatch(r'/devices/([0-9a-f]{32})/body-sync/reset', path)
+        if match and method == 'POST':
+            return device_body_sync.reset(match[1], body, self.headers.get('Idempotency-Key')), 200
+        match = re.fullmatch(r'/devices/([0-9a-f]{32})/body-history', path)
+        if method == 'GET' and match:
+            require('offset' not in query, '身体样本历史使用 cursor 分页')
+            return device_body_history.history(match[1], query.get('limit', '20'), query.get('cursor')), 200
         match = re.fullmatch(r"/devices/([0-9a-f]{32})", path)
         if match and method == "DELETE":
             delete_history = query.get("delete_history", "false")
@@ -268,7 +386,9 @@ class Handler(BaseHTTPRequestHandler):
             return fitness.replace_plan_exercise(match[1], body), 200
         match = re.fullmatch(r"/training-plans/([A-Z0-9-]+)/enroll", path)
         if match and method == "POST":
-            return fitness.enroll(match[1], body.get("start_date")), 201
+            return fitness.enroll(match[1], body.get("start_date"), body.get('training_version'), self.headers.get('Idempotency-Key')), 201
+        if method == 'GET' and path == '/workouts/context':
+            return fitness.workout_context(), 200
         if method == "POST" and path == "/workouts":
             return fitness.create_workout(body, self.headers.get("Idempotency-Key")), 201
         if method == "POST" and path == "/workouts/estimate":
@@ -284,8 +404,19 @@ class Handler(BaseHTTPRequestHandler):
                     "active_plan": fitness.active_plan(day)}, 200
         if method == "POST" and path == "/recommendations/meals":
             return recommendation.recommend(body), 201
+        match = re.fullmatch(r'/recommendations/([0-9a-f]{32})', path)
+        if match and method == 'GET':
+            return recommendation.get_recommendations(match[1]), 200
         if method == "POST" and path == "/agent/chats":
             return food_chat.new_chat(), 201
+        if method == 'POST' and path == '/agent/tasks':
+            return self.server.agent_tasks.start(body, self.headers.get('Idempotency-Key')), 202
+        match = re.fullmatch(r'/agent/tasks/([0-9a-f]{32})', path)
+        if match and method == 'GET':
+            return get_task(match[1]), 200
+        match = re.fullmatch(r'/agent/tasks/([0-9a-f]{32})/cancel', path)
+        if match and method == 'POST':
+            return self.server.agent_tasks.cancel(match[1]), 200
         match = re.fullmatch(r"/agent/chats/([0-9a-f]{32})", path)
         if match and method == "GET":
             return food_chat.get_chat(match[1]), 200
@@ -295,6 +426,9 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/agent/chats/([0-9a-f]{32})/accept", path)
         if match and method == "POST":
             return food_chat.accept_proposal(match[1], self.headers.get("Idempotency-Key")), 201
+        match = re.fullmatch(r'/agent/chats/([0-9a-f]{32})/close', path)
+        if match and method == 'POST':
+            return food_chat.close_chat(match[1]), 200
         match = re.fullmatch(r"/recommendations/([0-9a-f]{32})/accept", path)
         if match and method == "POST":
             return recommendation.accept(match[1], self.headers.get("Idempotency-Key"), body.get("servings", 1)), 201
@@ -340,6 +474,20 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError("NOT_FOUND", "接口不存在", 404)
 
 
+class NutriPulseServer(ThreadingHTTPServer):
+    def __init__(self, address, handler=Handler):
+        super().__init__(address, handler)
+        self.agent_tasks = AgentTasks()
+        self.agent_tasks.recover()
+        data_policy.cleanup_expired()
+
+    def server_close(self):
+        self.agent_tasks.close()
+        with POLICY_LOCK:
+            chat_memory.clear_all()
+        super().server_close()
+
+
 def serve():
     host = os.environ.get("NUTRIPULSE_HOST", "127.0.0.1")
     if host not in ("127.0.0.1", "localhost", "::1"):
@@ -359,11 +507,19 @@ def serve():
     migrate()
     seed()
     port = int(os.environ.get("NUTRIPULSE_PORT", "8787"))
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = NutriPulseServer((host, port))
     server.pairing = PairingManager()
     pair_code = server.pairing.issue_code()
     start_feed_worker()
     start_backup_worker()
+    retention_stop = start_retention_worker()
+    outbox_stop, outbox_thread = start_outbox_worker()
     print(f"NutriPulse listening on http://{host}:{port}", flush=True)
     print(f"One-time pairing code (10 minutes): {pair_code['code']}", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        outbox_stop.set()
+        outbox_thread.join()
+        retention_stop.set()
+        server.server_close()

@@ -6,6 +6,7 @@ import '../../core/data.dart';
 import '../../ui/design.dart';
 import '../../ui/forms.dart';
 import 'chat_page.dart';
+import 'recommendation_evidence.dart';
 
 class EatPage extends StatefulWidget {
   const EatPage({super.key});
@@ -63,6 +64,7 @@ class _EatPageState extends State<EatPage> {
         'shuffle': shuffle,
         'avoid_recipe_id': ?avoid,
       });
+      validateRecommendationEvidence(data.rows('items'));
       if (!mounted) return;
       setState(() => recommendations = data);
       final snapshot = object(
@@ -90,6 +92,7 @@ class _EatPageState extends State<EatPage> {
     return Stack(
       children: [
         RemoteData<List<Json>>(
+          key: ValueKey('${app.api.baseUrl}|${today()}'),
           revision: app.revision,
           load: () => loadBudget(app),
           builder: (data) => PageBody(
@@ -221,7 +224,7 @@ class _EatPageState extends State<EatPage> {
                 note(
                   recommendations!.obj('session')['constraint_version'] ==
                           'agent-v1'
-                      ? '联网 Agent 推荐 · 服务端校验限制'
+                      ? '联网 Agent 解释 · 服务器按规则排序'
                       : '本地规则推荐 · 来源由电脑服务提供',
                 ),
                 if (recommendations!.rows('items').isEmpty)
@@ -315,6 +318,7 @@ class _RecommendationCardState extends State<RecommendationCard> {
             note(text.toString()),
           for (final text in (item['modifications'] as List?) ?? [])
             note('建议：$text'),
+          RecommendationEvidence(item: item),
           Wrap(
             spacing: 8,
             children: [

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.application.analytics.report import build_report
 from app.application.fitness.service import create_workout
 from app.application.nutrition.service import create_meal
-from app.application.profile.service import add_measurement, set_goal, update_profile
+from app.application.profile.service import add_measurement, set_goal, update_profile, get_profile, preview_goal
 from app.infrastructure.db.database import migrate
 from app.infrastructure.db.seed import seed
 from app.shared.util import today
@@ -30,7 +30,7 @@ def main() -> None:
         try:
             migrate()
             seed()
-            update_profile({"display_name": "合成样例", "birth_date": "1998-05-01",
+            update_profile({'version': get_profile()['profile']['version'], "display_name": "合成样例", "birth_date": "1998-05-01",
                             "formula_sex": "female", "height_cm": 165, "activity_level": "light"})
             end = date.fromisoformat(today())
             for days_ago, weight, fat in ((28, 60.4, 24.1), (14, 59.8, None)):
@@ -38,7 +38,7 @@ def main() -> None:
                 add_measurement({"weight_kg": weight, "body_fat_pct": fat,
                                  "measured_at": f"{day.isoformat()}T02:00:00+00:00"})
             add_measurement({"weight_kg": 59, "body_fat_pct": 23.5})
-            set_goal({"goal_type": "maintenance"})
+            set_goal({"goal_type": "maintenance", "preview_fingerprint": preview_goal({"goal_type": "maintenance"})["input_fingerprint"]})
             for days_ago in (5, 4, 2, 1, 0):
                 day = (end - timedelta(days=days_ago)).isoformat()
                 create_meal({"local_date": day, "meal_type": "lunch", "status": "CONSUMED",

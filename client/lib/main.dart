@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/api.dart';
 import 'core/app_scope.dart';
@@ -10,21 +11,102 @@ import 'features/analytics/analytics_page.dart';
 import 'features/profile/profile_page.dart';
 import 'ui/design.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  final device = NativeDevice();
-  final settings = await device.settings();
-  runApp(
-    NutriPulse(
-      controller: AppController(
-        ApiClient(
-          baseUrl: settings['url'] as String,
-          token: settings['token'] as String,
+  runApp(NutriPulseStart(device: NativeDevice()));
+}
+
+class NutriPulseStart extends StatefulWidget {
+  final NativeDevice device;
+  const NutriPulseStart({super.key, required this.device});
+  @override
+  State<NutriPulseStart> createState() => _NutriPulseStartState();
+}
+
+class _NutriPulseStartState extends State<NutriPulseStart> {
+  AppController? controller;
+  Object? error;
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final settings = await widget.device.settings();
+      if (!mounted) return;
+      setState(() {
+        controller = AppController(
+          ApiClient(
+            baseUrl: settings['url'] as String,
+            token: settings['token'] as String,
+          ),
+          widget.device,
+        );
+      });
+    } catch (failure) {
+      // The application startup is the outer boundary for local platform failures.
+      if (mounted) setState(() => error = failure);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    controller?.api.close(force: true);
+    controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (controller != null) return NutriPulse(controller: controller!);
+    final credentialFailure =
+        error is PlatformException &&
+        (error as PlatformException).code == 'CREDENTIALS_UNREADABLE';
+    return MaterialApp(
+      title: 'NutriPulse',
+      debugShowCheckedModeBanner: false,
+      theme: appTheme(),
+      home: Builder(
+        builder: (context) => Scaffold(
+          appBar: AppBar(title: const Text('NutriPulse')),
+          body: loading
+              ? const Center(child: CircularProgressIndicator())
+              : PageBody(
+                  children: [
+                    section('本机设置读取失败'),
+                    note('$error', color: P.red),
+                    action('重新读取本机设置', load),
+                    if (credentialFailure)
+                      action(
+                        '清除损坏的访问凭据',
+                        () => runTask(context, () async {
+                          if (!await confirm(
+                            context,
+                            '清除本机访问凭据？',
+                            '清除后需重新配对电脑服务。账本、健康记录与本机照片草稿保留。',
+                          )) {
+                            return;
+                          }
+                          await widget.device.clearCredentials();
+                          if (mounted) await load();
+                        }),
+                      ),
+                  ],
+                ),
         ),
-        device,
       ),
-    ),
-  );
+    );
+  }
 }
 
 class NutriPulse extends StatelessWidget {

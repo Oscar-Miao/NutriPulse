@@ -9,6 +9,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import java.security.KeyStore
+import java.security.GeneralSecurityException
+
+class CredentialReadException(cause: Throwable) :
+    IllegalStateException("本机访问凭据无法读取，请清除凭据后重新配对", cause)
 
 /** Keeps the LAN API token encrypted with a key that never leaves Android Keystore. */
 class SecureTokenStore(context: Context) {
@@ -34,12 +38,20 @@ class SecureTokenStore(context: Context) {
             if (legacy.isNotEmpty()) write(legacy)
             return legacy
         }
+        val payload = try {
+            Base64.decode(encrypted, Base64.NO_WRAP).also {
+                require(it.size > 28) { "Encrypted credential is incomplete" }
+            }
+        } catch (error: IllegalArgumentException) {
+            throw CredentialReadException(error)
+        }
         return try {
-            val payload = Base64.decode(encrypted, Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, payload.copyOfRange(0, 12)))
             String(cipher.doFinal(payload.copyOfRange(12, payload.size)), Charsets.UTF_8)
-        } catch (_: Exception) { "" }
+        } catch (error: GeneralSecurityException) {
+            throw CredentialReadException(error)
+        }
     }
 
     fun write(value: String) {

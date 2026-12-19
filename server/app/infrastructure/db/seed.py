@@ -4,6 +4,7 @@ import re
 
 from app.infrastructure.db.database import transaction
 from app.shared.util import as_json, new_id
+from app.domain.training import PLAN_REQUIREMENTS
 
 
 FOODS = [
@@ -84,6 +85,15 @@ RECIPE_METADATA = {
     "r11": (19, ["甜口", "清淡"]), "r12": (24, ["咸鲜"]),
     "r13": (25, ["清淡", "咸鲜"]), "r14": (36, ["清淡", "咸鲜"]),
     "r15": (17, ["清淡"]),
+}
+
+# Editorial tags for these demo preparations, not claims about a restaurant.
+RECIPE_PREFERENCE_METADATA = {
+    'r1': ('chinese_home', 'none'), 'r2': ('light_meal', 'none'), 'r3': ('western', 'none'),
+    'r4': ('chinese_home', 'none'), 'r5': ('western', 'none'), 'r6': ('light_meal', 'none'),
+    'r7': ('light_meal', 'none'), 'r8': ('light_meal', 'none'), 'r9': ('chinese_home', 'none'),
+    'r10': ('chinese_home', 'none'), 'r11': ('western', 'none'), 'r12': ('chinese_home', 'none'),
+    'r13': ('light_meal', 'none'), 'r14': ('chinese_home', 'none'), 'r15': ('western', 'none'),
 }
 
 PLANS = [
@@ -195,6 +205,10 @@ def seed() -> None:
             # Backfill seeded recipes when migrating a database created before 002.
             db.execute("""UPDATE recipes SET estimated_cost_cny=?,flavors_json=?
                 WHERE id=? AND source='official'""", (cost, as_json(flavors), ident))
+            cuisine, spice = RECIPE_PREFERENCE_METADATA[ident]
+            db.execute('''UPDATE recipes SET cuisine_code=?,spice_level=?,preference_metadata_source='demo-preparation-tags-v1'
+                WHERE id=? AND name=? AND source='official' AND preference_metadata_source IS NULL
+                AND cuisine_code IS NULL AND spice_level IS NULL''', (cuisine, spice, ident, name))
             for food_id,grams in parts:
                 db.execute("""INSERT OR IGNORE INTO recipe_ingredients(recipe_id,food_id,amount,unit,grams)
                     VALUES (?,?,?,?,?)""", (ident,food_id,grams,"g",grams))
@@ -206,26 +220,32 @@ def seed() -> None:
                 (code,code,name,level,goal,weeks,days,description))
             existing = db.execute("SELECT version FROM training_plans WHERE id=? AND code=?",
                                   (code, code)).fetchone()
-            if existing is None or existing[0] >= 2:
+            if existing is None:
                 continue
-            if prior is not None:
-                db.execute("""INSERT OR IGNORE INTO official_plan_template_history
-                    (plan_id,version,plan_day_id,week_no,day_no,title,session_template_json)
-                    SELECT plan_id,?,id,week_no,day_no,title,session_template_json
-                    FROM plan_days WHERE plan_id=?""", (prior[0], code))
-            suitability,contraindications,warmup,cooldown,progression,alternatives,minutes,completion = PLAN_DETAILS[code]
-            db.execute("""UPDATE training_plans SET name=?,level=?,goal_type=?,weeks=?,days_per_week=?,
-                description=?,suitability=?,contraindications=?,warmup=?,cooldown=?,
-                progression_rule=?,alternatives_json=?,estimated_minutes=?,completion_rule=?,version=2
-                WHERE id=? AND code=? AND version<2""",
-                (name,level,goal,weeks,days,description,suitability,contraindications,warmup,
-                 cooldown,progression,as_json(alternatives),minutes,completion,code,code))
-            for day_no,title,exercises in plan_days:
-                for week_no in range(1,weeks+1):
-                    week_title, week_exercises = _weekly_template(code, week_no, title, exercises)
-                    db.execute("""INSERT INTO plan_days(id,plan_id,week_no,day_no,title,
-                        session_template_json) VALUES (?,?,?,?,?,?)
-                        ON CONFLICT(id) DO UPDATE SET title=excluded.title,
-                        session_template_json=excluded.session_template_json""",
-                        (f"{code}-{week_no}-{day_no}",code,week_no,day_no,
-                         week_title,as_json(week_exercises)))
+            if existing[0] < 2:
+                if prior is not None:
+                    db.execute("""INSERT OR IGNORE INTO official_plan_template_history
+                        (plan_id,version,plan_day_id,week_no,day_no,title,session_template_json)
+                        SELECT plan_id,?,id,week_no,day_no,title,session_template_json
+                        FROM plan_days WHERE plan_id=?""", (prior[0], code))
+                suitability,contraindications,warmup,cooldown,progression,alternatives,minutes,completion = PLAN_DETAILS[code]
+                db.execute("""UPDATE training_plans SET name=?,level=?,goal_type=?,weeks=?,days_per_week=?,
+                    description=?,suitability=?,contraindications=?,warmup=?,cooldown=?,
+                    progression_rule=?,alternatives_json=?,estimated_minutes=?,completion_rule=?,version=2
+                    WHERE id=? AND code=? AND version<2""",
+                    (name,level,goal,weeks,days,description,suitability,contraindications,warmup,
+                     cooldown,progression,as_json(alternatives),minutes,completion,code,code))
+                for day_no,title,exercises in plan_days:
+                    for week_no in range(1,weeks+1):
+                        week_title, week_exercises = _weekly_template(code, week_no, title, exercises)
+                        db.execute("""INSERT INTO plan_days(id,plan_id,week_no,day_no,title,
+                            session_template_json) VALUES (?,?,?,?,?,?)
+                            ON CONFLICT(id) DO UPDATE SET title=excluded.title,
+                            session_template_json=excluded.session_template_json""",
+                            (f"{code}-{week_no}-{day_no}",code,week_no,day_no,
+                             week_title,as_json(week_exercises)))
+            training_goal, matching_level, required_equipment = PLAN_REQUIREMENTS[code]
+            db.execute('''UPDATE training_plans SET training_goal=?,matching_level=?,required_equipment_json=?,
+                matching_metadata_source='official-template-requirements-v1' WHERE id=? AND code=? AND name=?
+                AND version=2 AND matching_metadata_source IS NULL''',
+                (training_goal, matching_level, as_json(required_equipment), code, code, name))

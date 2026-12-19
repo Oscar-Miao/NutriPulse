@@ -1,7 +1,10 @@
 package com.example.appdemo
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
@@ -13,6 +16,8 @@ import androidx.lifecycle.lifecycleScope
 import com.example.appdemo.core.database.PhotoDraftStore
 import com.example.appdemo.core.database.SecureTokenStore
 import com.example.appdemo.core.device_adapters.HealthConnectAdapter
+import com.example.appdemo.core.device_adapters.HealthBodySyncAdapter
+import com.example.appdemo.core.device_adapters.HealthSyncException
 import com.example.appdemo.core.files.PhotoNormalizer
 import com.example.appdemo.core.time.UserCalendar
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -32,12 +37,19 @@ class MainActivity : FlutterFragmentActivity() {
     private val values by lazy { SecureValues(this) }
     private val tokens by lazy { SecureTokenStore(this) }
     private val drafts by lazy { PhotoDraftStore(this) }
+    private val rest by lazy { RestReminder(this) }
+    private var notificationResult: MethodChannel.Result? = null
     private var photoResult: MethodChannel.Result? = null
     private var healthResult: MethodChannel.Result? = null
+    private var healthAccessOnly = false
     private var exportResult: MethodChannel.Result? = null
     private var exportBytes: ByteArray? = null
     private var cameraFile: File? = null
     private var cameraUri: Uri? = null
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationResult?.success(null)
+        notificationResult = null
+    }
     private val picker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) { photoResult?.success(null); photoResult = null } else loadPhoto(uri)
     }
@@ -68,16 +80,21 @@ class MainActivity : FlutterFragmentActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nutripulse/device").setMethodCallHandler { call, reply ->
             when (call.method) {
-                "settings" -> boundary(reply) { mapOf("url" to prefs.getString("server_url", "http://10.0.2.2:8787"), "token" to tokens.read()) }
-                "configure" -> boundary(reply) {
-                    prefs.edit().putString("server_url", call.argument<String>("url")!!).apply()
-                    tokens.write(call.argument<String>("token")!!); null
+                "settings" -> boundary(reply) {
+                    mapOf("url" to prefs.getString("server_url", "http://10.0.2.2:8787"), "token" to tokens.read())
                 }
+                "configure" -> boundary(reply) {
+                    tokens.write(call.argument<String>("token")!!)
+                    prefs.edit().putString("server_url", call.argument<String>("url")!!).apply(); null
+                }
+                "clearCredentials" -> boundary(reply) { tokens.write(""); null }
                 "read" -> boundary(reply) { values.read(call.argument<String>("key")!!) }
                 "write" -> boundary(reply) { values.write(call.argument<String>("key")!!, call.argument<String>("value")); null }
                 "photoDraft" -> boundary(reply) { drafts.load()?.let { mapOf("bytes" to it.first, "mime" to it.second, "key" to it.third) } }
                 "savePhotoDraft" -> boundary(reply) { drafts.save(call.argument<ByteArray>("bytes")!!, "image/jpeg", call.argument<String>("key")!!); null }
                 "clearPhotoDraft" -> boundary(reply) { drafts.clear(); null }
+                "photoPolicy" -> boundary(reply) { drafts.policy() }
+                "setPhotoRetention" -> boundary(reply) { drafts.setRetention(call.argument<Int>("days")!!); null }
                 "photo" -> boundaryStart(reply) {
                     check(photoResult == null) { "已有照片选择操作进行中" }
                     photoResult = reply
@@ -87,23 +104,53 @@ class MainActivity : FlutterFragmentActivity() {
                         camera.launch(cameraUri)
                     } else picker.launch("image/*")
                 }
-                "healthSamples" -> boundaryStart(reply) {
+                "healthSamples", "healthAccess" -> boundaryStart(reply) {
                     check(healthResult == null) { "健康数据同步正在进行" }
                     check(HealthConnectClient.getSdkStatus(this) == HealthConnectClient.SDK_AVAILABLE) { "请先安装或启用 Health Connect，再授权读取数据" }
                     healthResult = reply
-                    if (call.argument<Boolean>("requestPermission") != false) permissions.launch(HealthConnectAdapter.permissions)
+                    healthAccessOnly = call.method == "healthAccess"
+                    val accessOnly = healthAccessOnly
+                    if (call.argument<Boolean>("requestPermission") != false) permissions.launch(HealthConnectAdapter.requestedPermissions(this))
                     else {
                         healthResult = null
                         boundary(reply) {
                             val granted = HealthConnectClient.getOrCreate(this@MainActivity).permissionController.getGrantedPermissions()
                             check(granted.isNotEmpty()) { "健康读取权限已撤销" }
-                            healthData(granted)
+                            if (accessOnly) healthStatus(granted) else healthData(granted)
                         }
                     }
+                }
+                "healthBodyPage" -> boundary(reply) {
+                    val kind = call.argument<String>("recordType")!!
+                    val cursor = call.argument<Map<String, Any?>>("cursor")?.let { JSONObject(it) }
+                    jsonValue(withContext(Dispatchers.IO) { HealthBodySyncAdapter.read(this@MainActivity, kind, cursor) })
+                }
+                "healthBodyAccess" -> boundary(reply) {
+                    HealthBodySyncAdapter.checkAccess(this@MainActivity, call.argument<String>("recordType")!!,
+                        call.argument<String>("historyMode")!!)
+                    null
                 }
                 "revokeHealth" -> boundary(reply) {
                     if (HealthConnectClient.getSdkStatus(this) == HealthConnectClient.SDK_AVAILABLE)
                         HealthConnectClient.getOrCreate(this).permissionController.revokeAllPermissions()
+                    null
+                }
+                "restPermissions" -> boundary(reply) { rest.permissions() }
+                "restReminder" -> boundary(reply) {
+                    val deadline = call.argument<Number>("deadline")?.toLong()
+                    require(deadline == null || deadline > 0) { "提醒时间无效" }
+                    rest.schedule(deadline)
+                }
+                "requestRestNotifications" -> boundaryStart(reply) {
+                    check(notificationResult == null) { "通知授权正在进行" }
+                    if (Build.VERSION.SDK_INT >= 33 && rest.permissions()["notifications"] != true) {
+                        notificationResult = reply
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else reply.success(null)
+                }
+                "openRestAlarmSettings" -> boundary(reply) {
+                    if (Build.VERSION.SDK_INT >= 31) startActivity(Intent(
+                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
                     null
                 }
                 "saveFile" -> boundaryStart(reply) {
@@ -124,6 +171,7 @@ class MainActivity : FlutterFragmentActivity() {
                 "clearLocal" -> boundary(reply) {
                     val category = call.argument<String>("category")!!
                     values.clear(category)
+                    if (category in setOf("all", "fitness", "profile")) rest.schedule(null)
                     if (category in setOf("all", "diet", "agent")) drafts.clear()
                     if (category in setOf("all", "fitness", "profile")) prefs.edit().remove("health_auto_sync").apply()
                     if (category == "all") {
@@ -161,12 +209,20 @@ class MainActivity : FlutterFragmentActivity() {
     }
     private fun readHealth(granted: Set<String>) {
         val reply = healthResult ?: return
+        val accessOnly = healthAccessOnly
         healthResult = null
-        boundary(reply) { healthData(granted) }
+        boundary(reply) { if (accessOnly) healthStatus(granted) else healthData(granted) }
+    }
+    private fun healthStatus(granted: Set<String>): Map<String, Any?> {
+        check(granted.intersect(HealthConnectAdapter.permissions).isNotEmpty()) { "未获得健康数据读取权限" }
+        return mapOf("scopes" to granted.toList(),
+            "body_types" to listOf("body_weight", "body_fat").filter { HealthBodySyncAdapter.permission(it) in granted },
+            "history_mode" to if (HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY in granted) "all" else "recent")
     }
     private suspend fun healthData(granted: Set<String>): Map<String, Any?> {
+        val status = healthStatus(granted)
         val array = withContext(Dispatchers.IO) { HealthConnectAdapter.readRecentSamples(this@MainActivity, granted, UserCalendar.today()) }
-        return mapOf("samples" to jsonValue(array), "scopes" to granted.toList(), "energy_allowed" to granted.contains(HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)))
+        return status + mapOf("samples" to jsonValue(array), "energy_allowed" to granted.contains(HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)))
     }
     private fun jsonValue(value: Any?): Any? = when (value) {
         JSONObject.NULL, null -> null
@@ -178,7 +234,16 @@ class MainActivity : FlutterFragmentActivity() {
     private fun boundary(reply: MethodChannel.Result, work: suspend () -> Any?) {
         lifecycleScope.launch {
             try { reply.success(work()) }
-            catch (error: Exception) { Log.e("NutriPulseBridge", "Platform request failed", error); reply.error("PLATFORM_ERROR", error.localizedMessage, null) }
+            catch (error: Exception) {
+                if (error is HealthSyncException) Log.e("NutriPulseBridge", "Health sync failed code=${error.code}; causes=" +
+                    generateSequence(error as Throwable?) { it.cause }.joinToString(" <- ") { cause ->
+                        cause.javaClass.simpleName + cause.stackTrace.joinToString(prefix="[", postfix="]") { frame -> "${frame.fileName}:${frame.lineNumber}" }
+                    })
+                else Log.e("NutriPulseBridge", "Platform request failed", error)
+                val code = if (error is HealthSyncException) error.code else if (error is com.example.appdemo.core.database.CredentialReadException)
+                    "CREDENTIALS_UNREADABLE" else "PLATFORM_ERROR"
+                reply.error(code, error.localizedMessage, null)
+            }
         }
     }
     private fun boundaryStart(reply: MethodChannel.Result, work: () -> Unit) {

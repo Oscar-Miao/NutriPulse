@@ -34,6 +34,8 @@ Future<bool> editSheet(
   Widget? introduction,
   String button = '保存',
   bool freeze = false,
+  Future<Json> Function()? reload,
+  Future<bool> Function(Json)? confirmSave,
 }) async =>
     await showModalBottomSheet<bool>(
       context: context,
@@ -47,6 +49,8 @@ Future<bool> editSheet(
         introduction: introduction,
         button: button,
         freeze: freeze,
+        reload: reload,
+        confirmSave: confirmSave,
       ),
     ) ??
     false;
@@ -57,6 +61,8 @@ class EditorSheet extends StatefulWidget {
   final Future<void> Function(Json) save;
   final Widget? introduction;
   final bool freeze;
+  final Future<Json> Function()? reload;
+  final Future<bool> Function(Json)? confirmSave;
   const EditorSheet({
     super.key,
     required this.title,
@@ -65,6 +71,8 @@ class EditorSheet extends StatefulWidget {
     required this.button,
     this.introduction,
     this.freeze = false,
+    this.reload,
+    this.confirmSave,
   });
   @override
   State<EditorSheet> createState() => _EditorSheetState();
@@ -80,7 +88,7 @@ class _EditorSheetState extends State<EditorSheet> {
     for (final f in widget.fields.where((f) => f.choices != null))
       f.key: f.value?.toString() ?? f.choices!.keys.first,
   };
-  bool busy = false, locked = false;
+  bool busy = false, locked = false, conflict = false;
   String? error;
   Json? frozen;
   @override
@@ -103,10 +111,14 @@ class _EditorSheetState extends State<EditorSheet> {
                 ? null
                 : f.numeric
                 ? (f.integer
-                      ? int.parse(controls[f.key]!.text.trim())
+                      ? num.parse(controls[f.key]!.text.trim()).toInt()
                       : double.parse(controls[f.key]!.text.trim()))
                 : controls[f.key]!.text.trim(),
         };
+    if (frozen == null && widget.confirmSave != null) {
+      if (!await widget.confirmSave!(body)) return;
+      if (!mounted) return;
+    }
     if (widget.freeze) frozen = body;
     setState(() {
       busy = true;
@@ -117,7 +129,52 @@ class _EditorSheetState extends State<EditorSheet> {
       await widget.save(body);
       if (mounted) Navigator.pop(context, true);
     } on Exception catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) {
+        setState(() {
+          error = e.toString();
+          conflict = e is ApiException && e.code == 'VERSION_CONFLICT';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> reload() async {
+    if (!await confirm(context, '重新读取最新数据？', '当前未保存的输入将被替换。')) return;
+    if (!mounted) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final data = await widget.reload!();
+      if (!mounted) return;
+      for (final field in widget.fields.where(
+        (field) => field.choices != null,
+      )) {
+        final value = data[field.key];
+        if (value is! String || !field.choices!.containsKey(value)) {
+          throw ApiException(
+            '最新数据中的${field.label}无效',
+            code: 'INVALID_RESPONSE',
+          );
+        }
+      }
+      setState(() {
+        for (final field in widget.fields) {
+          if (field.choices != null) {
+            choices[field.key] = data[field.key] as String;
+          } else {
+            controls[field.key]!.text = data[field.key]?.toString() ?? '';
+          }
+        }
+        frozen = null;
+        locked = false;
+        conflict = false;
+      });
+    } on Exception catch (failure) {
+      if (mounted) setState(() => error = failure.toString());
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -165,6 +222,7 @@ class _EditorSheetState extends State<EditorSheet> {
                   padding: const EdgeInsets.only(top: 13),
                   child: f.choices != null
                       ? DropdownButtonFormField<String>(
+                          key: ValueKey('${f.key}-${choices[f.key]}'),
                           initialValue: choices[f.key],
                           isExpanded: true,
                           decoration: InputDecoration(labelText: f.label),
@@ -214,6 +272,13 @@ class _EditorSheetState extends State<EditorSheet> {
                         ),
                 ),
               if (error != null) note(error!, color: P.red),
+              if (conflict) ...[
+                note(
+                  '当前输入仍保留。${widget.reload == null ? '请关闭表单，读取最新数据后再编辑。' : '可重新读取最新数据后再编辑。'}',
+                ),
+                if (widget.reload != null)
+                  action('重新读取并替换表单', busy ? null : reload),
+              ],
               if (locked && error != null) note('请求内容已锁定。重试使用相同内容，避免重复记账。'),
               const SizedBox(height: 18),
               action(
@@ -222,7 +287,7 @@ class _EditorSheetState extends State<EditorSheet> {
                     : error != null && locked
                     ? '使用原内容重试'
                     : widget.button,
-                busy ? null : submit,
+                busy || conflict ? null : submit,
               ),
             ],
           ),

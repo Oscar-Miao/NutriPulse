@@ -3,14 +3,18 @@ import 'package:flutter/services.dart';
 import 'api.dart';
 import 'data.dart';
 import 'native_device.dart';
+import 'health_body_sync.dart';
 
 class AppController extends ChangeNotifier {
   final ApiClient api;
   final NativeDevice device;
   int tab = 0;
   int revision = 0;
+  int snapshotGeneration = 0;
   bool syncing = false;
   bool deleting = false;
+  int healthGeneration = 0;
+  bool _disposed = false;
   AppController(this.api, this.device);
   void refresh() {
     revision++;
@@ -27,20 +31,56 @@ class AppController extends ChangeNotifier {
     if (deleting) throw ApiException('正在清空个人数据，请完成后再同步设备');
     if (syncing) return;
     syncing = true;
+    final origin = api.baseUrl,
+        generation = snapshotGeneration,
+        healthRun = ++healthGeneration;
+    void checkCurrent() {
+      if (api.baseUrl != origin ||
+          snapshotGeneration != generation ||
+          deleting ||
+          healthGeneration != healthRun) {
+        throw ApiException('电脑服务、隐私状态或同步启停已变化，未继续提交健康数据');
+      }
+    }
+
     try {
-      final health = await device.healthSamples(
+      final access = await device.healthAccess(
         requestPermission: requestPermission,
       );
-      final samples = health.rows('samples');
-      final energyAllowed = health['energy_allowed'] == true;
+      checkCurrent();
+      if (access['scopes'] is! List ||
+          (access['scopes'] as List).any((scope) => scope is! String) ||
+          access['body_types'] is! List ||
+          (access['body_types'] as List).any(
+            (kind) => !bodyTypes.contains(kind),
+          )) {
+        throw ApiException('健康授权范围格式无效', code: 'INVALID_RESPONSE');
+      }
       final connection = await api.post('/devices', {
         'provider': 'health_connect',
-        'scopes': health['scopes'],
+        'scopes': access['scopes'],
       });
+      checkCurrent();
+      if (connection['id'] is! String ||
+          !RegExp(r'^[0-9a-f]{32}$').hasMatch(connection['id'])) {
+        throw ApiException('健康连接标识无效', code: 'INVALID_RESPONSE');
+      }
+      await HealthBodySync(
+        api,
+        device,
+        connection['id'],
+        checkCurrent,
+        refresh,
+      ).run((access['body_types'] as List).cast<String>());
+      final health = await device.healthSamples(requestPermission: false);
+      checkCurrent();
+      final samples = health.rows('samples');
+      final energyAllowed = health['energy_allowed'] == true;
       // Server accepts at most 500 samples per call. Each sample keeps its stable external ID.
       final batch = operationKey(), anchor = userToday();
       final batches = ((samples.length + 499) ~/ 500).clamp(1, 100000);
       for (var index = 0; index < batches; index++) {
+        checkCurrent();
         await api.post('/devices/${connection['id']}/samples', {
           'samples': samples.sublist(
             index * 500,
@@ -56,12 +96,61 @@ class AppController extends ChangeNotifier {
               ),
           },
         });
+        checkCurrent();
       }
       await device.write('health_auto_sync', 'true');
-      refresh();
+      checkCurrent();
     } finally {
       syncing = false;
+      if (!_disposed) refresh();
     }
+  }
+
+  void cancelHealthSync() {
+    healthGeneration++;
+  }
+
+  Future<void> restartBodySync(String connection) async {
+    if (syncing || deleting) throw ApiException('请先停止当前同步或完成数据清空');
+    syncing = true;
+    final origin = api.baseUrl,
+        generation = snapshotGeneration,
+        healthRun = ++healthGeneration;
+    void checkCurrent() {
+      if (api.baseUrl != origin ||
+          snapshotGeneration != generation ||
+          deleting ||
+          healthGeneration != healthRun) {
+        throw ApiException('连接、隐私状态或同步启停已变化，未继续重置身体同步进度');
+      }
+    }
+
+    try {
+      await device.write('pending_body_sync', null);
+      checkCurrent();
+      final states = bodySyncStates(
+        await api.get('/devices/$connection/body-sync'),
+      );
+      checkCurrent();
+      for (final state in states) {
+        await api.post('/devices/$connection/body-sync/reset', {
+          'record_type': state['record_type'],
+          'version': state['version'],
+        }, operationKey());
+        checkCurrent();
+      }
+    } finally {
+      syncing = false;
+      if (!_disposed) refresh();
+    }
+    await syncHealth(requestPermission: false);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    healthGeneration++;
+    super.dispose();
   }
 
   Future<void> deletePersonal(String category, String phrase) async {
@@ -70,6 +159,7 @@ class AppController extends ChangeNotifier {
       throw ApiException('设备正在同步或数据清空中，请完成后再操作');
     }
     deleting = true;
+    snapshotGeneration++;
     try {
       await api.post('/privacy/delete', {
         'category': category,

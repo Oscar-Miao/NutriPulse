@@ -6,7 +6,8 @@ import uuid
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
-from app.shared.errors import require
+from app.shared.errors import ApiError, require
+from app.shared.measurement_time import normalized_measurement_time
 
 
 USER_ID = "local-user"
@@ -32,6 +33,12 @@ def valid_date(value: str) -> str:
     except ValueError:
         require(False, "日期格式须为 YYYY-MM-DD")
     return value
+
+
+def valid_timestamp(value: str, field: str) -> str:
+    normalized = normalized_measurement_time(value)
+    require(normalized is not None, f'{field}须包含完整日期、时分秒、时区，小数秒最多 9 位')
+    return normalized
 
 
 def as_json(value) -> str:

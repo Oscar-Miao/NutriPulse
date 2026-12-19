@@ -5,8 +5,10 @@ import '../../core/app_scope.dart';
 import '../../core/data.dart';
 import '../../ui/design.dart';
 import '../../ui/forms.dart';
+import '../../ui/snapshot_data.dart';
 import 'meal_editor.dart';
 import 'scan_page.dart';
+import 'photo_draft_panel.dart';
 
 class DietPage extends StatefulWidget {
   const DietPage({super.key});
@@ -24,7 +26,10 @@ class _DietPageState extends State<DietPage> {
     if (dayString(date) == lastToday) date = userToday();
     lastToday = today();
     final day = dayString(date);
-    return RemoteData<Json>(
+    return SnapshotData<Json>(
+      page: 'diet',
+      identity: day,
+      decode: object,
       revision: app.revision + dateRevision,
       load: () => app.api.get('/nutrition/days/$day'),
       errorBuilder: (error) => PageBody(
@@ -41,6 +46,7 @@ class _DietPageState extends State<DietPage> {
           ),
           const PendingBanner('meal'),
           const PendingBanner('water'),
+          PhotoDraftPanel(date: day),
           banner(
             '先记录一餐',
             '连接失败时保留原请求，可稍后重试',
@@ -56,12 +62,13 @@ class _DietPageState extends State<DietPage> {
           const ArticleFeed(),
         ],
       ),
-      builder: (data) {
+      builder: (data, readOnly) {
         final summary = data.obj('summary'),
             energy = summary.obj('energy'),
             target = summary.obj('target');
         final hasTarget = summary['has_target'] == true;
         return PageBody(
+          readOnly: readOnly,
           refresh: () async => app.refresh(),
           children: [
             title(
@@ -134,10 +141,12 @@ class _DietPageState extends State<DietPage> {
                               hasTarget
                                   ? display(energy['remaining_kcal'])
                                   : '--',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 36,
                                 fontWeight: FontWeight.w800,
-                                color: P.deepGreen,
+                                color: energy.n('remaining_kcal') < 0
+                                    ? P.red
+                                    : P.deepGreen,
                               ),
                             ),
                             const Text(
@@ -154,6 +163,10 @@ class _DietPageState extends State<DietPage> {
                     '目标 ${display(target['kcal'])} · 已摄入 ${display(energy['intake_kcal'])} · 运动 ${display(energy['activity_kcal'])}',
                     style: const TextStyle(fontSize: 12, color: P.muted),
                   ),
+                  if (hasTarget)
+                    note(
+                      '超出日常基准的活动调整 +${display(energy['activity_adjustment_kcal'])} kcal；普通活动已包含在 TDEE 中。',
+                    ),
                   const SizedBox(height: 17),
                   Container(
                     padding: const EdgeInsets.all(12),
@@ -167,7 +180,7 @@ class _DietPageState extends State<DietPage> {
                           '碳水',
                           summary.obj('macros')['carb_g'],
                           target['carb_g'],
-                          P.green,
+                          P.carb,
                         ),
                         macro(
                           '蛋白质',
@@ -199,48 +212,7 @@ class _DietPageState extends State<DietPage> {
               Icons.camera_alt_outlined,
               () => chooseScan(context, day),
             ),
-            FutureBuilder<Json?>(
-              future: app.device.photoDraft(),
-              builder: (context, state) => state.hasData
-                  ? Panel(
-                      color: P.softGreen,
-                      child: Row(
-                        children: [
-                          const Expanded(child: Text('有一张加密保存在本机的识餐草稿')),
-                          TextButton(
-                            onPressed: () => runTask(context, () async {
-                              final draft = state.data!;
-                              await Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => ScanPage(
-                                    bytes: draft['bytes'],
-                                    operation: draft.s('key'),
-                                    date: day,
-                                  ),
-                                ),
-                              );
-                            }),
-                            child: const Text('重试'),
-                          ),
-                          IconButton(
-                            onPressed: () => runTask(context, () async {
-                              if (await confirm(
-                                context,
-                                '删除本机照片草稿？',
-                                '删除后无法恢复。',
-                              )) {
-                                await app.device.clearPhotoDraft();
-                                app.refresh();
-                              }
-                            }),
-                            icon: const Icon(Icons.delete_outline),
-                          ),
-                        ],
-                      ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
+            PhotoDraftPanel(date: day),
             section(
               '今日饮食',
               trailing: Text(
@@ -311,26 +283,40 @@ class _DietPageState extends State<DietPage> {
                         ),
                       pill(
                         '修正总量',
-                        onTap: () => editSheet(
-                          context,
-                          '修正 $day 饮水',
-                          [
-                            Field(
-                              'total_ml',
-                              '当日总量 ml',
-                              value: summary['water_ml'],
-                              numeric: true,
-                              integer: true,
-                              required: true,
-                              min: 0,
-                              max: 10000,
-                            ),
-                          ],
-                          (body) async {
-                            await app.api.put('/water-logs/days/$day', body);
-                            app.refresh();
-                          },
-                        ),
+                        onTap: () {
+                          var version = summary['water_version'];
+                          editSheet(
+                            context,
+                            '修正 $day 饮水',
+                            [
+                              Field(
+                                'total_ml',
+                                '当日总量 ml',
+                                value: summary['water_ml'],
+                                numeric: true,
+                                integer: true,
+                                required: true,
+                                min: 0,
+                                max: 10000,
+                              ),
+                            ],
+                            (body) async {
+                              await app.api.put('/water-logs/days/$day', {
+                                ...body,
+                                'version': version,
+                              });
+                              app.refresh();
+                            },
+                            reload: () async {
+                              final latest = await app.api.get(
+                                '/water-logs/days/$day',
+                              );
+                              version = latest['version'];
+                              app.refresh();
+                              return {'total_ml': latest['total_ml']};
+                            },
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -375,26 +361,46 @@ class _DietPageState extends State<DietPage> {
     );
   }
 
-  Widget macro(String label, dynamic value, dynamic target, Color color) =>
-      Expanded(
-        child: Column(
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-              ),
+  Widget macro(String label, dynamic value, dynamic target, Color color) {
+    final remaining = value is num && target is num ? target - value : null;
+    final percentage = value is num && target is num && target > 0
+        ? value * 100 / target
+        : null;
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
             ),
-            const SizedBox(height: 5),
-            Text(
-              '${display(value, 1)} / ${display(target)}g',
-              style: const TextStyle(fontSize: 11),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '${display(value, 1)} / ${display(target)}g',
+            style: const TextStyle(fontSize: 11),
+          ),
+          Text(
+            '剩余 ${display(remaining, 1)}g',
+            style: TextStyle(
+              fontSize: 11,
+              color: remaining != null && remaining < 0 ? P.red : P.muted,
             ),
-          ],
-        ),
-      );
+          ),
+          Text(
+            '${display(percentage)}%',
+            style: TextStyle(
+              fontSize: 11,
+              color: percentage != null && percentage > 100 ? P.red : P.muted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget mealCard(
     BuildContext context,
     String key,
@@ -490,9 +496,10 @@ class _DietPageState extends State<DietPage> {
                           onTap: () => runTask(context, () async {
                             await app.api.patch('/meals/${meal['id']}', {
                               'status': 'CONSUMED',
+                              'version': meal['version'],
                             });
                             app.refresh();
-                          }),
+                          }, onConflict: app.refresh),
                         ),
                       pill(
                         '编辑',
@@ -510,25 +517,29 @@ class _DietPageState extends State<DietPage> {
                           )) {
                             return;
                           }
-                          await app.api.delete('/meals/${meal['id']}');
+                          final removed = await app.api.delete(
+                            '/meals/${meal['id']}',
+                            {'version': meal['version']},
+                          );
                           app.refresh();
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              duration: const Duration(seconds: 4),
+                              duration: const Duration(seconds: 5),
                               content: const Text('餐食已删除'),
                               action: SnackBarAction(
                                 label: '撤销',
                                 onPressed: () => runTask(context, () async {
                                   await app.api.post(
                                     '/meals/${meal['id']}/restore',
+                                    {'version': removed['version']},
                                   );
                                   app.refresh();
-                                }),
+                                }, onConflict: app.refresh),
                               ),
                             ),
                           );
-                        }),
+                        }, onConflict: app.refresh),
                       ),
                     ],
                   ),
@@ -552,7 +563,9 @@ class _ArticleFeedState extends State<ArticleFeed> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     return RemoteData<Json>(
+      key: ValueKey(app.api.baseUrl),
       revision: app.revision,
+      errorBuilder: (_) => const SizedBox.shrink(),
       load: () async {
         try {
           final result = await app.api.get('/articles');
@@ -571,7 +584,14 @@ class _ArticleFeedState extends State<ArticleFeed> {
         }
       },
       builder: (data) {
-        final items = data.rows('items');
+        final items = data
+            .rows('items')
+            .where(
+              (item) =>
+                  item['expires_at'] == null ||
+                  DateTime.parse(item.s('expires_at')).isAfter(DateTime.now()),
+            )
+            .toList();
         if (items.isEmpty) return const SizedBox.shrink();
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

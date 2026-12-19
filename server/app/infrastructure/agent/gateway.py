@@ -2,17 +2,19 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.error
-import urllib.request
+import http.client
+from urllib.parse import urlsplit
 
 from app.shared.errors import ApiError
+from app.infrastructure.agent.operation import AgentOperation
+from app.infrastructure.agent.sharing import SharingLease, sharing_enabled
 
 
 def configured() -> bool:
-    return bool(os.environ.get("NUTRIPULSE_AGENT_URL"))
+    return bool(os.environ.get("NUTRIPULSE_AGENT_URL")) and sharing_enabled()
 
 
-def invoke(agent_type: str, payload: dict, timeout: int = 45) -> dict:
+def invoke(agent_type: str, payload: dict, timeout: int = 45, *, operation: AgentOperation | None = None) -> dict:
     """Call a configured HTTPS agent gateway using a stable JSON envelope.
 
     Request: {"agent_type": "food_vision|food_chat|meal_recommendation|diagnosis|workout_recovery", "input": {...}}
@@ -28,14 +30,40 @@ def invoke(agent_type: str, payload: dict, timeout: int = 45) -> dict:
     token = os.environ.get("NUTRIPULSE_AGENT_TOKEN", "")
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            if response.status >= 400:
-                raise ApiError("AGENT_UNAVAILABLE", "联网 Agent 服务返回错误", 503)
-            raw = response.read(2 * 1024 * 1024 + 1)
-    except (urllib.error.URLError, TimeoutError) as error:
-        raise ApiError("AGENT_UNAVAILABLE", "联网 Agent 服务不可用，请稍后重试", 503) from error
+    parsed = urlsplit(url)
+    connection_type = http.client.HTTPSConnection if parsed.scheme == 'https' else http.client.HTTPConnection
+    connection = connection_type(parsed.hostname, parsed.port, timeout=timeout)
+    with SharingLease() as sharing:
+        try:
+            if operation:
+                operation.check()
+            connection.connect()
+            sharing.bind(connection.sock)
+            if operation:
+                operation.bind(connection.sock)
+            path = (parsed.path or '/') + ('?' + parsed.query if parsed.query else '')
+            connection.request('POST', path, body, headers)
+            with connection.getresponse() as response:
+                if not 200 <= response.status < 300:
+                    raise ApiError("AGENT_UNAVAILABLE", "联网 Agent 服务返回错误", 503)
+                raw = response.read(2 * 1024 * 1024 + 1)
+                sharing.check()
+                if operation:
+                    operation.check()
+        except TimeoutError as error:
+            sharing.check()
+            if operation:
+                operation.check()
+            raise ApiError('AGENT_TIMEOUT', '联网 Agent 响应超时，请重试', 504) from error
+        except (OSError, http.client.HTTPException) as error:
+            sharing.check()
+            if operation:
+                operation.check()
+            raise ApiError("AGENT_UNAVAILABLE", "联网 Agent 服务不可用，请稍后重试", 503) from error
+        finally:
+            if operation:
+                operation.unbind()
+            connection.close()
     if len(raw) > 2 * 1024 * 1024:
         raise ApiError("AGENT_INVALID_RESPONSE", "Agent 响应过大", 502)
     try:

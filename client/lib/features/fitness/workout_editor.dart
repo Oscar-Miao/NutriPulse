@@ -1,12 +1,12 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
-import '../../core/api.dart';
 import '../../core/app_scope.dart';
 import '../../core/data.dart';
 import '../../ui/design.dart';
-import '../../ui/forms.dart';
 import 'fitness_page.dart';
 import 'prescription.dart';
+import 'rest_clock.dart';
+import 'rest_timer.dart';
+import 'workout_request.dart';
 
 Future<void> strengthSheet(BuildContext context, {Json? session}) async {
   final result = await showModalBottomSheet<Json>(
@@ -36,9 +36,9 @@ class SetFields {
     'exercise_name': name.text.trim(),
     'set_no': setNo,
     'weight_kg': weight.text.isEmpty ? null : double.parse(weight.text),
-    'reps': timed ? 0 : int.parse(amount.text),
-    if (timed && int.parse(amount.text) > 0)
-      'duration_sec': int.parse(amount.text),
+    'reps': timed ? 0 : num.parse(amount.text).toInt(),
+    if (timed && num.parse(amount.text) > 0)
+      'duration_sec': num.parse(amount.text).toInt(),
     'completed': completed,
     if (rpe.text.isNotEmpty) 'rpe': double.parse(rpe.text),
     if (rir.text.isNotEmpty) 'rir': double.parse(rir.text),
@@ -60,18 +60,24 @@ class StrengthEditor extends StatefulWidget {
 class _StrengthEditorState extends State<StrengthEditor> {
   final form = GlobalKey<FormState>();
   final minutes = TextEditingController(text: '45');
+  final kcal = TextEditingController();
+  late final String day;
   late final List<SetFields> sets = widget.session == null
       ? [SetFields('', 1)]
       : [
           for (final text in widget.session!['exercises'] as List)
             ...fromPrescription(text.toString()),
         ];
-  Timer? timer;
-  DateTime? restEnd;
-  int remaining = 0;
+  final rest = RestClock();
   bool busy = false, locked = false;
   String? error;
-  PendingWrite? pending;
+  WorkoutRequest? pending;
+  @override
+  void initState() {
+    super.initState();
+    day = widget.session?['scheduled_date'] as String? ?? today();
+  }
+
   List<SetFields> fromPrescription(String value) {
     final p = Prescription.parse(value);
     return List.generate(
@@ -80,24 +86,11 @@ class _StrengthEditorState extends State<StrengthEditor> {
     );
   }
 
-  void rest([int seconds = 90]) {
-    timer?.cancel();
-    restEnd = DateTime.now().add(Duration(seconds: seconds));
-    setState(() => remaining = seconds);
-    timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      final count = restEnd!.difference(DateTime.now()).inSeconds;
-      setState(() => remaining = count.clamp(0, seconds));
-      if (count <= 0) {
-        t.cancel();
-        if (mounted) message(context, '休息结束，可以开始下一组');
-      }
-    });
-  }
-
   @override
   void dispose() {
-    timer?.cancel();
+    rest.dispose();
     minutes.dispose();
+    kcal.dispose();
     for (final s in sets) {
       s.dispose();
     }
@@ -117,12 +110,15 @@ class _StrengthEditorState extends State<StrengthEditor> {
         !await confirm(context, '保存部分完成的训练？', '将按实际组数保存，服务端依照计划标准判定完成状态。')) {
       return;
     }
-    pending ??= PendingWrite('/workouts', {
+    pending ??= WorkoutRequest({
       'workout_type': 'strength',
       'minutes': double.parse(minutes.text),
-      'local_date': widget.session?['scheduled_date'] ?? today(),
+      'local_date': day,
+      if (kcal.text.trim().isNotEmpty) 'kcal': double.parse(kcal.text.trim()),
       'sets': sets.map((s) => s.payload()).toList(),
       if (widget.session != null) 'plan_session_id': widget.session!['id'],
+      if (widget.session != null)
+        'session_version': widget.session!['session_version'],
     });
     setState(() {
       busy = true;
@@ -130,7 +126,7 @@ class _StrengthEditorState extends State<StrengthEditor> {
       error = null;
     });
     try {
-      final result = await persistAndSend(app, 'workout', pending!);
+      final result = await pending!.submit(app);
       if (!mounted) return;
       Navigator.pop(context, result);
     } on Exception catch (e) {
@@ -173,18 +169,9 @@ class _StrengthEditorState extends State<StrengthEditor> {
                   ),
                 ],
               ),
-              Row(
-                children: [
-                  Expanded(child: input(minutes, '实际训练分钟', 1, 1440)),
-                  const SizedBox(width: 10),
-                  pill(
-                    remaining > 0 ? '休息 ${remaining}s · 重置' : '组间休息 90s',
-                    color: P.red,
-                    background: const Color(0xFFFFEEEE),
-                    onTap: () => rest(),
-                  ),
-                ],
-              ),
+              input(minutes, '实际训练分钟', 1, 1440),
+              input(kcal, '消耗 kcal（可空；无体重时须填写）', 0, 10000, optional: true),
+              RestTimer(clock: rest, device: AppScope.of(context).device),
               note('重量留空表示自重；计时组填写秒数，不计入重量×次数容量。'),
               Expanded(
                 child: ListView(
@@ -294,7 +281,7 @@ class _StrengthEditorState extends State<StrengthEditor> {
                                   ? null
                                   : (v) {
                                       setState(() => sets[i].completed = v!);
-                                      if (v == true) rest();
+                                      if (v == true) rest.start();
                                     },
                             ),
                           ],

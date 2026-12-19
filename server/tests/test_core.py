@@ -17,15 +17,16 @@ from PIL import Image
 from app.application.analytics.service import (day_summary, energy_series, body_composition_series,
                                                macro_summary, habit_summary, rule_diagnosis, generate_diagnosis,
                                                diagnosis_history)
-from app.application.fitness.service import (create_workout, estimate_workout, list_workouts, list_plans, enroll,
+from app.application.fitness.service import (estimate_workout, list_workouts, list_plans, enroll,
                                              active_plan, replace_plan_exercise, stop_active_plan)
 from app.application.fitness.recovery import recovery_advice
 from app.application.fitness.device import connect_device, import_samples, disconnect, connections
 from app.application.fitness.conflicts import list_conflicts, resolve_conflict
-from app.application.nutrition.service import create_meal, get_meal, update_meal, delete_meal, restore_meal, add_water, set_water_total, frequent_foods
+from app.application.nutrition.service import create_meal, get_meal, update_meal, delete_meal, restore_meal, add_water, set_water_total, frequent_foods, get_water_day
 from app.application.nutrition.scan import create_scan, get_scan, confirm_scan
-from app.application.profile.service import (add_measurement, get_profile, set_goal, set_preferences,
+from app.application.profile.service import (add_measurement, get_profile, set_goal,
                                              set_training_profile, update_profile, preview_goal)
+from tests.profile_fixture import save_preferences as set_preferences
 from app.application.profile.privacy import delete_data, deletion_preview, export_data
 from app.application.recommendation.service import accept, recommend, recipe_detail, submit_feedback, get_recommendations
 from app.application.recommendation.scoring import DEFAULT_WEIGHTS, scoring_config
@@ -40,7 +41,9 @@ from app.infrastructure.db.seed import seed
 from app.infrastructure.files.image_upload import clean_upload_image
 from app.shared.util import new_id, today, valid_date
 from app.shared.errors import ApiError
+from tests.workout_fixture import save_workout as create_workout
 from tests.image_fixture import encoded_jpeg, image_bytes
+from tests.profile_fixture import confirm_nutrition_scope, save_measurement
 
 
 class DomainTest(unittest.TestCase):
@@ -162,7 +165,7 @@ class MigrationUpgradeTest(unittest.TestCase):
                 self.assertEqual(macro_summary("2026-10-01", "2026-10-01")["incomplete_items"], 1)
                 with connect() as db:
                     self.assertEqual(db.execute("""SELECT calc_version FROM daily_energy_snapshots
-                        WHERE local_date='2026-10-01'""").fetchone()[0], "energy-v6-nutrient-presence")
+                        WHERE local_date='2026-10-01'""").fetchone()[0], "energy-v7-target-eligibility")
             finally:
                 if old_db is None:
                     os.environ.pop("NUTRIPULSE_DB", None)
@@ -177,6 +180,10 @@ class IntegrationTest(unittest.TestCase):
         os.environ["NUTRIPULSE_DB"] = str(Path(self.temp.name) / "test.sqlite3")
         migrate()
         seed()
+        # These existing gateway fixtures represent an explicitly opted-in user.
+        confirm_nutrition_scope('1998-05-01')
+        with connect() as db:
+            db.execute('UPDATE privacy_settings SET agent_sharing_enabled=1')
 
     def tearDown(self):
         if self.old_db is None:
@@ -186,10 +193,10 @@ class IntegrationTest(unittest.TestCase):
         self.temp.cleanup()
 
     def _onboard(self):
-        update_profile({"display_name": "测试", "birth_date": "1998-05-01",
+        update_profile({'version': get_profile()['profile']['version'], "display_name": "测试", "birth_date": "1998-05-01",
                         "formula_sex": "male", "height_cm": 178, "activity_level": "light"})
-        add_measurement({"weight_kg": 72.5})
-        set_goal({"goal_type": "fat_loss"})
+        add_measurement({'version': get_profile()['measurements_version'], "weight_kg": 72.5})
+        set_goal({"goal_type": "fat_loss", "preview_fingerprint": preview_goal({"goal_type": "fat_loss"})["input_fingerprint"]})
 
     def test_habit_summary_preserves_unknown_fiber_and_excludes_unfinished_day_from_rates(self):
         self._onboard()
@@ -305,7 +312,7 @@ class IntegrationTest(unittest.TestCase):
             {"external_id": "revoke-energy", "sample_type": "active_energy",
              "local_date": day, "value": 1000},
             {"external_id": "revoke-weight", "sample_type": "body_weight",
-             "local_date": day, "value": 70},
+             "local_date": day, "value": 70, "start_at": datetime.now(timezone.utc).isoformat()},
         ]})
         imported_measurement = get_profile()["measurement"]["id"]
         self.assertEqual(get_profile()["target"]["measurement_id"], imported_measurement)
@@ -338,13 +345,13 @@ class IntegrationTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM body_measurements WHERE device_sample_id IS NOT NULL").fetchone()[0], 0)
 
     def test_device_history_deletion_without_other_weight_clears_active_target(self):
-        update_profile({"birth_date": "1998-05-01", "formula_sex": "male",
+        update_profile({'version': get_profile()['profile']['version'], "birth_date": "1998-05-01", "formula_sex": "male",
                         "height_cm": 178, "activity_level": "light"})
-        set_goal({"goal_type": "maintenance"})
+        set_goal({"goal_type": "maintenance", "preview_fingerprint": preview_goal({"goal_type": "maintenance"})["input_fingerprint"]})
         device = connect_device({"provider": "health_connect"})
         import_samples(device["id"], {"samples": [{
             "external_id": "only-weight", "sample_type": "body_weight",
-            "local_date": today(), "value": 70}]})
+            "local_date": today(), "value": 70, "start_at": datetime.now(timezone.utc).isoformat()}]})
         self.assertIsNotNone(get_profile()["target"])
         result = disconnect(device["id"], delete_history=True)
         self.assertFalse(result["target_recalculated"])
@@ -543,7 +550,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertNotIn("invented_dose", {entry["id"] for entry in rejected["advice"]})
 
     def test_recovery_without_target_is_explicitly_not_personalized(self):
-        workout = create_workout({"workout_type": "walking", "minutes": 20})
+        workout = create_workout({"workout_type": "walking", "minutes": 20, 'kcal': 100})
         result = recovery_advice(workout["id"])
         self.assertFalse(result["evidence"]["has_target"])
         self.assertIsNone(result["evidence"]["protein_gap_g"])
@@ -565,7 +572,7 @@ class IntegrationTest(unittest.TestCase):
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM nutrition_targets").fetchone()[0], count)
         with self.assertRaises(ApiError) as conflict:
-            set_goal({"goal_type": "muscle_gain", "preview_fingerprint": "stale"})
+            set_goal({"goal_type": "muscle_gain", "preview_fingerprint": "0" * 64})
         self.assertEqual(conflict.exception.status, 409)
         self.assertEqual(get_profile()["goal"]["goal_type"], "fat_loss")
         changed = set_goal({"goal_type": "muscle_gain",
@@ -581,7 +588,7 @@ class IntegrationTest(unittest.TestCase):
     def test_goal_preview_expires_when_current_goal_changes(self):
         self._onboard()
         preview = preview_goal({"goal_type": "muscle_gain"})
-        set_goal({"goal_type": "maintenance"})
+        set_goal({"goal_type": "maintenance", "preview_fingerprint": preview_goal({"goal_type": "maintenance"})["input_fingerprint"]})
         with self.assertRaises(ApiError) as stale:
             set_goal({"goal_type": "muscle_gain",
                       "preview_fingerprint": preview["input_fingerprint"]})
@@ -593,7 +600,7 @@ class IntegrationTest(unittest.TestCase):
         before = get_profile()
         with patch("app.application.profile.service._persist_target", side_effect=RuntimeError("disk failure")):
             with self.assertRaises(RuntimeError):
-                set_goal({"goal_type": "muscle_gain"})
+                set_goal({"goal_type": "muscle_gain", "preview_fingerprint": preview_goal({"goal_type": "muscle_gain"})["input_fingerprint"]})
         after = get_profile()
         self.assertEqual(after["goal"]["id"], before["goal"]["id"])
         self.assertEqual(after["target"]["id"], before["target"]["id"])
@@ -602,7 +609,7 @@ class IntegrationTest(unittest.TestCase):
         self._onboard()
         old_goal = get_profile()["goal"]["id"]
         with self.assertRaises(ApiError):
-            update_profile({"birth_date": None})
+            update_profile({'version': get_profile()['profile']['version'], "birth_date": None})
         with connect() as db:
             db.execute("UPDATE profiles SET birth_date=NULL WHERE user_id='local-user'")
             db.commit()
@@ -615,7 +622,7 @@ class IntegrationTest(unittest.TestCase):
 
     def test_workout_preview_matches_saved_ledger_and_training_goal(self):
         self._onboard()
-        set_training_profile({"level": "beginner", "days_per_week": 3,
+        set_training_profile({'version': get_profile()['training']['version'], "level": "beginner", "days_per_week": 3,
                               "session_minutes": 45, "active_kcal_goal": 450})
         request = {"workout_type": "walking", "intensity": "high", "minutes": 30}
         preview = estimate_workout(request)
@@ -764,7 +771,7 @@ class IntegrationTest(unittest.TestCase):
                      "items": [{"display_name": "未吃午餐", "amount": 1, "unit": "份", "kcal": 900}]}, None)
         removed = create_meal({"local_date": middle, "meal_type": "dinner", "status": "CONSUMED",
                                "items": [{"display_name": "已删除", "amount": 1, "unit": "份", "kcal": 300}]}, None)
-        delete_meal(removed["id"])
+        delete_meal(removed["id"], {'version': get_meal(removed["id"])['version']})
         add_water({"local_date": middle, "amount_ml": 250})
         create_workout({"local_date": middle, "workout_type": "strength", "minutes": 30,
                         "sets": [{"exercise_name": "深蹲", "set_no": 1, "weight_kg": 40, "reps": 10}]})
@@ -868,18 +875,18 @@ class IntegrationTest(unittest.TestCase):
             {"display_name": "不同餐", "amount": 100, "unit": "g", "kcal": 900}]}, "same-key")
         self.assertEqual(planned["id"], repeated["id"])
         self.assertEqual(day_summary(day)["energy"]["intake_kcal"], 0)
-        update_meal(planned["id"], {"status": "CONSUMED"})
+        update_meal(planned["id"], {"status": "CONSUMED", 'version': planned['version']})
         self.assertEqual(day_summary(day)["energy"]["intake_kcal"], 300)
         self.assertEqual(energy_series(day, day)["series"][0]["intake_kcal"], 300)
         self.assertGreater(energy_series(day, day)["series"][0]["bmr_kcal"], 0)
-        delete_meal(planned["id"])
+        removed = delete_meal(planned["id"], {'version': get_meal(planned['id'])['version']})
         self.assertEqual(day_summary(day)["energy"]["intake_kcal"], 0)
-        restore_meal(planned["id"])
+        restore_meal(planned["id"], {'version': removed['version']})
         self.assertEqual(day_summary(day)["energy"]["intake_kcal"], 300)
         add_water({"local_date": day, "amount_ml": 500})
-        self.assertEqual(set_water_total(day, {"total_ml": 250})["total_ml"], 250)
+        self.assertEqual(set_water_total(day, {"total_ml": 250, 'version': get_water_day(day)['version']})["total_ml"], 250)
         self.assertEqual(day_summary(day)["water_ml"], 250)
-        set_water_total(day, {"total_ml": 0})
+        set_water_total(day, {"total_ml": 0, 'version': get_water_day(day)['version']})
         self.assertEqual(day_summary(day)["water_ml"], 0)
 
     def test_frequent_foods_use_only_consumed_latest_portions(self):
@@ -892,7 +899,7 @@ class IntegrationTest(unittest.TestCase):
                      "items": [{"display_name": "未吃套餐", "amount": 1, "unit": "份", "kcal": 999}]})
         removed = create_meal({"local_date": day, "meal_type": "snack", "status": "CONSUMED",
                                "items": [{"display_name": "已删除食物", "amount": 1, "unit": "个", "kcal": 80}]})
-        delete_meal(removed["id"])
+        delete_meal(removed["id"], {'version': get_meal(removed["id"])['version']})
         portion = create_meal({"local_date": day, "meal_type": "dinner", "status": "CONSUMED",
                                "items": [{"display_name": "自制汤", "amount": 1, "unit": "份", "kcal": 180}]})
         self.assertIsNone(portion["items"][0]["grams"])
@@ -929,9 +936,9 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(day_summary(day)["incomplete_macro_items"], 1)
         self.assertEqual(macro_summary(day, day)["incomplete_items"], 1)
         self.assertEqual(frequent_foods()[0]["nutrient_known_mask"], 3)
-        round_trip = update_meal(meal["id"], {"items": meal["items"]})
+        round_trip = update_meal(meal["id"], {"items": meal["items"], 'version': meal['version']})
         self.assertEqual(round_trip["items"][0]["nutrient_known_mask"], 3)
-        updated = update_meal(meal["id"], {"items": [
+        updated = update_meal(meal["id"], {'version': round_trip['version'], "items": [
             {"display_name": "部分已知餐", "amount": 1, "unit": "份", "kcal": 250,
              "carb_g": 0, "protein_g": 20, "fat_g": 0, "fiber_g": None}]})
         self.assertEqual(updated["items"][0]["nutrient_known_mask"], 7)
@@ -997,6 +1004,20 @@ class IntegrationTest(unittest.TestCase):
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM diagnostic_reports").fetchone()[0], 2)
 
+    def test_diagnosis_agent_failure_is_logged_without_changing_rule_results(self):
+        self._onboard()
+        day = today()
+        expected = rule_diagnosis(day, day, allow_agent=False)
+        with patch("app.application.analytics.service.configured", return_value=True), \
+                patch("app.application.analytics.service.invoke",
+                      side_effect=ApiError("AGENT_UNAVAILABLE", "private-agent-response", 503)), \
+                self.assertLogs("app.shared.observability", level="ERROR") as captured:
+            actual = rule_diagnosis(day, day)
+        self.assertEqual({key: value for key, value in actual.items() if key != "_input_snapshot"},
+                         {key: value for key, value in expected.items() if key != "_input_snapshot"})
+        self.assertIn("AGENT_UNAVAILABLE", "\n".join(captured.output))
+        self.assertNotIn("private-agent-response", "\n".join(captured.output))
+
     def test_agent_advice_requires_real_period_metric_references(self):
         self._onboard()
         day = today()
@@ -1021,7 +1042,7 @@ class IntegrationTest(unittest.TestCase):
         self._onboard()
         for scenario in ("self_cook", "takeout", "dine_in", "convenience"):
             self.assertGreaterEqual(len(recommend({"meal_type": "dinner", "scenario": scenario})["items"]), 3)
-        set_preferences({"allergies": ["milk", "egg", "fish", "soy"],
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": ["milk", "egg", "fish", "soy"],
                          "restrictions": [], "preferences": []})
         result = recommend({"meal_type": "dinner"})
         self.assertGreaterEqual(len(result["items"]), 1)
@@ -1083,7 +1104,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertNotIn("unverified_alt", {option["replacement_food_id"] for option in
                                             recipe_detail("r1")["substitutions"]})
 
-        set_preferences({"allergies": ["soy"], "restrictions": [], "preferences": []})
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": ["soy"], "restrictions": [], "preferences": []})
         self.assertTrue(recipe_detail("r1")["matches_current_restrictions"])
         self.assertFalse(recipe_detail("r4")["matches_current_restrictions"])
         self.assertNotIn("tofu", {option["replacement_food_id"] for option in
@@ -1095,11 +1116,11 @@ class IntegrationTest(unittest.TestCase):
                          {part["food_id"] for part in recipe["ingredients"]})
 
     def test_allergen_aliases_are_canonical_and_unknowns_fail_closed(self):
-        set_preferences({"allergies": ["花生", "milk", "牛奶"],
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": ["花生", "milk", "牛奶"],
                          "restrictions": [], "preferences": []})
         self.assertEqual(set(get_profile()["allergies"]), {"peanut", "milk"})
         with self.assertRaises(ApiError):
-            set_preferences({"allergies": ["未知过敏原"],
+            set_preferences({'version': get_profile()['preferences_version'], "allergies": ["未知过敏原"],
                              "restrictions": [], "preferences": []})
         self.assertEqual(set(get_profile()["allergies"]), {"peanut", "milk"})
 
@@ -1115,7 +1136,7 @@ class IntegrationTest(unittest.TestCase):
             db.commit()
         visible = recommend({"scenario": "convenience"})
         self.assertIn("test_recipe", {x["candidate_ref_id"] for x in visible["items"]})
-        set_preferences({"allergies": ["花生"], "restrictions": [], "preferences": []})
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": ["花生"], "restrictions": [], "preferences": []})
         safe = recommend({"scenario": "convenience"})
         self.assertNotIn("test_recipe", {x["candidate_ref_id"] for x in safe["items"]})
 
@@ -1123,9 +1144,9 @@ class IntegrationTest(unittest.TestCase):
         self._onboard()
         base = recommend({"meal_type": "dinner", "scenario": "self_cook"})
         self.assertGreaterEqual(len(base["items"]), 3)
-        set_preferences({"allergies": [], "restrictions": [], "preferences": [],
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": [], "restrictions": [], "preferences": [],
                          "dining": {"max_cost_cny": 18, "max_cook_minutes": 20,
-                                    "flavors": ["清淡"], "preferred_scenario": "self_cook"}})
+                                    "flavors": ["清淡"], "flavor_weights": {"清淡": 1}, "preferred_scenario": "self_cook"}})
         self.assertEqual(get_profile()["dining"]["max_cook_minutes"], 20)
         result = recommend({"meal_type": "dinner"})
         self.assertTrue(result["items"])
@@ -1135,12 +1156,12 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(result["session"]["constraint_version"], "rules-v1")
         with self.assertRaises(ApiError):
             accept(result["items"][0]["id"], servings=2)
-        set_preferences({"allergies": [], "restrictions": [], "preferences": [],
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": [], "restrictions": [], "preferences": [],
                          "dining": {"max_cost_cny": 1, "max_cook_minutes": 5,
                                     "flavors": [], "preferred_scenario": "self_cook"}})
         self.assertEqual(recommend({"meal_type": "dinner"})["items"], [])
         with self.assertRaises(ApiError):
-            set_preferences({"allergies": [], "restrictions": [], "preferences": [],
+            set_preferences({'version': get_profile()['preferences_version'], "allergies": [], "restrictions": [], "preferences": [],
                              "dining": {"max_cost_cny": 30, "flavors": ["未知口味"]}})
         self.assertEqual(get_profile()["dining"]["max_cost_cny"], 1)
 
@@ -1151,7 +1172,7 @@ class IntegrationTest(unittest.TestCase):
         recipe_id = chosen["candidate_ref_id"]
         saved_score = chosen["score"]
         initial_context = json.loads(initial["session"]["context_snapshot_json"])
-        self.assertTrue(initial_context["ranking_version"].startswith("recommend-v3-weighted-"))
+        self.assertTrue(initial_context["ranking_version"].startswith("recommend-v4-preferences-"))
         self.assertEqual(set(initial_context["scoring_weights"]), set(DEFAULT_WEIGHTS))
         self.assertEqual(set(initial_context["score_components"][recipe_id]), set(DEFAULT_WEIGHTS))
         self.assertEqual(submit_feedback(chosen["id"], "DISLIKE")["feedback_type"], "DISLIKE")
@@ -1188,12 +1209,11 @@ class IntegrationTest(unittest.TestCase):
         item = recommend({"meal_type": "dinner", "scenario": "self_cook"})["items"][0]
         planned = accept(item["id"])
         self.assertEqual(planned["status"], "PLANNED")
-        update_meal(planned["meal_id"], {"status": "CONSUMED"})
+        current = update_meal(planned["meal_id"], {"status": "CONSUMED", 'version': get_meal(planned['meal_id'])['version']})
         self.assertEqual(accept(item["id"]), {"meal_id": planned["meal_id"], "status": "CONSUMED"})
-        self.assertEqual(delete_meal(planned["meal_id"]),
-                         {"id": planned["meal_id"], "deleted": True})
-        self.assertEqual(delete_meal(planned["meal_id"]),
-                         {"id": planned["meal_id"], "deleted": True})
+        deletion = delete_meal(planned['meal_id'], {'version': current['version']})
+        self.assertTrue(deletion['deleted'])
+        self.assertEqual(delete_meal(planned['meal_id'], {'version': current['version']}), deletion)
         with connect() as db:
             self.assertEqual(db.execute("""SELECT COUNT(*) FROM outbox_events
                 WHERE aggregate_id=? AND event_type='MealStatusChanged'""",
@@ -1202,7 +1222,7 @@ class IntegrationTest(unittest.TestCase):
             accept(item["id"])
         self.assertEqual((removed.exception.code, removed.exception.status),
                          ("ALREADY_REMOVED", 409))
-        restore_meal(planned["meal_id"])
+        restore_meal(planned["meal_id"], {'version': deletion['version']})
         self.assertEqual(accept(item["id"])["status"], "CONSUMED")
 
     def test_recently_planned_recipe_loses_diversity_points_without_changing_intake(self):
@@ -1223,7 +1243,7 @@ class IntegrationTest(unittest.TestCase):
 
     def test_blind_box_draws_one_safe_recipe_and_records_pool_version(self):
         self._onboard()
-        set_preferences({"allergies": ["fish"], "restrictions": [], "preferences": []})
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": ["fish"], "restrictions": [], "preferences": []})
         first = recommend({"meal_type": "dinner", "scenario": "self_cook", "shuffle": True})
         self.assertEqual(len(first["items"]), 1)
         initial_id = first["items"][0]["candidate_ref_id"]
@@ -1269,17 +1289,18 @@ class IntegrationTest(unittest.TestCase):
 
     def test_workout_idempotency_and_energy(self):
         self._onboard()
-        workout = create_workout({"workout_type": "strength", "minutes": 45,
+        body = {"workout_type": "strength", "minutes": 45,
                                   "sets": [{"exercise_name": "卧推", "set_no": 1,
                                             "weight_kg": 50, "reps": 8, "rpe": 8},
                                            {"exercise_name": "卧推", "set_no": 2,
-                                            "weight_kg": 50, "reps": 8, "completed": False}]}, "workout-key")
-        repeated = create_workout({"workout_type": "strength", "minutes": 45}, "workout-key")
+                                            "weight_kg": 50, "reps": 8, "completed": False}]}
+        workout = create_workout(body, 'workout-key')
+        repeated = create_workout(body, 'workout-key')
         self.assertEqual(workout["id"], repeated["id"])
         self.assertEqual(workout["total_volume"], 400)
         self.assertIsNone(workout["sets"][1]["completed_at"])
         self.assertGreater(day_summary(today())["energy"]["activity_kcal"], 0)
-        add_measurement({"weight_kg": 72.4, "body_fat_pct": 21.5})
+        save_measurement({'version': get_profile()['measurements_version'], "weight_kg": 72.4, "body_fat_pct": 21.5})
         trend = body_composition_series(today(), today())["series"]
         self.assertEqual(trend[0]["weight_kg"], 72.4)
         self.assertEqual(trend[0]["body_fat_pct"], 21.5)
@@ -1313,6 +1334,7 @@ class IntegrationTest(unittest.TestCase):
                                       "weight_kg": None, "completed": True}]})
 
     def test_plan_schedule_follow_progress_and_duplicate_guard(self):
+        self._onboard()
         from datetime import date, timedelta
         start = today()
         joined = enroll("PLAN-03", start)
@@ -1389,6 +1411,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(export_data("fitness")["tables"]["plan_session_instances"], [])
 
     def test_all_six_official_plans_have_completable_first_day_and_cardio(self):
+        self._onboard()
         import re
         from datetime import date, timedelta
         for plan in list_plans():
@@ -1442,6 +1465,7 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(active_plan(today())["today_session"]["status"], "PARTIAL")
 
     def test_timed_sets_record_seconds_and_plan_completion_uses_seconds(self):
+        self._onboard()
         timed = create_workout({"workout_type": "strength", "minutes": 15,
             "sets": [{"exercise_name": "平板支撑", "set_no": 1,
                       "weight_kg": 5, "reps": 0, "duration_sec": 30}]})
@@ -1568,7 +1592,7 @@ class IntegrationTest(unittest.TestCase):
                                   "confidence": 0.82}], "warnings": []}
         started, release = Event(), Event()
 
-        def slow_agent(*_):
+        def slow_agent(*_, operation=None):
             started.set()
             if not release.wait(5):
                 raise AssertionError("识餐测试等待超时")
@@ -1635,7 +1659,7 @@ class IntegrationTest(unittest.TestCase):
         started, release = Event(), Event()
         calls = 0
 
-        def vision(*_):
+        def vision(*_, operation=None):
             nonlocal calls
             calls += 1
             if calls == 1:
@@ -1712,19 +1736,19 @@ class IntegrationTest(unittest.TestCase):
 
     def test_agent_recommendation_cannot_insert_unsafe_recipe(self):
         self._onboard()
-        set_preferences({"allergies": ["milk"], "restrictions": [], "preferences": []})
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": ["milk"], "restrictions": [], "preferences": []})
         with patch("app.application.recommendation.service.configured", return_value=True), \
              patch("app.application.recommendation.service.invoke", return_value={"recipe_ids": ["r3"]}):
             result = recommend({"meal_type": "dinner"})
         self.assertEqual(result["session"]["constraint_version"], "rules-v1")
         self.assertNotIn("r3", {x["candidate_ref_id"] for x in result["items"]})
-        set_preferences({"allergies": [], "restrictions": ["vegetarian"], "preferences": []})
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": [], "restrictions": ["vegetarian"], "preferences": []})
         vegetarian = recommend({"meal_type": "dinner"})
         self.assertFalse({x["candidate_ref_id"] for x in vegetarian["items"]} & {"r1", "r2", "r4", "r6"})
 
     def test_chat_blocks_unverified_food_for_allergic_user(self):
         self._onboard()
-        set_preferences({"allergies": ["milk"], "restrictions": [], "preferences": []})
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": ["milk"], "restrictions": [], "preferences": []})
         chat = new_chat()
         response = {"reply": "喝奶茶", "proposal": {"meal_type": "snack", "items": [
             {"name": "奶茶", "grams": 250, "kcal": 180, "allergens": []}]}}
@@ -1769,13 +1793,13 @@ class IntegrationTest(unittest.TestCase):
         with connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM meals WHERE source_ref_id=?",
                                         (chat["id"],)).fetchone()[0], 0)
-        delete_meal(eaten["id"])
+        delete_meal(eaten["id"], {'version': get_meal(eaten["id"])['version']})
         accepted = accept_proposal(chat["id"])
-        set_preferences({"allergies": [], "restrictions": ["rice"], "preferences": []})
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": [], "restrictions": ["rice"], "preferences": []})
         self.assertEqual(accept_proposal(chat["id"]), accepted)
-        update_meal(accepted["meal_id"], {"status": "CONSUMED"})
+        update_meal(accepted["meal_id"], {"status": "CONSUMED", "version": get_meal(accepted["meal_id"])["version"]})
         self.assertEqual(accept_proposal(chat["id"])["status"], "CONSUMED")
-        delete_meal(accepted["meal_id"])
+        delete_meal(accepted["meal_id"], {'version': get_meal(accepted["meal_id"])['version']})
         with self.assertRaises(ApiError) as removed:
             accept_proposal(chat["id"])
         self.assertEqual((removed.exception.code, removed.exception.status),
@@ -1783,7 +1807,7 @@ class IntegrationTest(unittest.TestCase):
 
     def test_chat_price_ceiling_requires_verified_recipe_and_rechecks_on_accept(self):
         self._onboard()
-        set_preferences({"allergies": [], "restrictions": [], "preferences": [],
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": [], "restrictions": [], "preferences": [],
                          "dining": {"max_cost_cny": 18, "max_cook_minutes": 20,
                                     "flavors": [], "preferred_scenario": "self_cook"}})
         selected = recommend({"meal_type": "dinner"})["items"][0]
@@ -1815,7 +1839,7 @@ class IntegrationTest(unittest.TestCase):
         stale_chat = new_chat()
         with patch("app.application.recommendation.chat.invoke", return_value=forged):
             send_message(stale_chat["id"], "仍选这个可核算菜谱")
-        set_preferences({"allergies": [], "restrictions": [], "preferences": [],
+        set_preferences({'version': get_profile()['preferences_version'], "allergies": [], "restrictions": [], "preferences": [],
                          "dining": {"max_cost_cny": 1, "max_cook_minutes": 5,
                                     "flavors": [], "preferred_scenario": "self_cook"}})
         with self.assertRaises(ApiError) as stale:
@@ -1857,9 +1881,9 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(heart["heart_rate_source"], "manual_device_import")
         self.assertIsNotNone(heart["heart_rate_sampled_at"])
         body = {"samples": [{"external_id": "scale-w-001", "sample_type": "body_weight",
-                             "local_date": today(), "value": 72.1},
+                             "local_date": today(), "value": 72.1, "start_at": datetime.now(timezone.utc).isoformat()},
                             {"external_id": "scale-f-001", "sample_type": "body_fat",
-                             "local_date": today(), "value": 20.8}]}
+                             "local_date": today(), "value": 20.8, "start_at": datetime.now(timezone.utc).isoformat()}]}
         import_samples(device["id"], body)
         self.assertEqual(get_profile()["measurement"]["weight_kg"], 72.1)
         self.assertEqual(get_profile()["measurement"]["body_fat_pct"], 20.8)
@@ -1872,7 +1896,7 @@ class IntegrationTest(unittest.TestCase):
         create_workout({"local_date": day, "workout_type": "walking", "minutes": 30})
         device = connect_device({"provider": "manual_device_import"})
         import_samples(device["id"], {"samples": [
-            {"external_id": "scale", "sample_type": "body_weight", "local_date": day, "value": 71.5},
+            {"external_id": "scale", "sample_type": "body_weight", "local_date": day, "value": 71.5, "start_at": datetime.now(timezone.utc).isoformat()},
             {"external_id": "watch", "sample_type": "active_energy", "local_date": day, "value": 200}]})
         self.assertEqual(get_profile()["measurement"]["weight_kg"], 71.5)
         self.assertGreater(deletion_preview("fitness")["counts"]["imported_body_measurements"], 0)

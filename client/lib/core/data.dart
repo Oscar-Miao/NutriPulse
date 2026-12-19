@@ -49,7 +49,27 @@ const goalNames = {
   'muscle_gain': '增肌',
   'recovery': '恢复期',
 };
+const occupationActivityNames = {
+  'seated': '主要坐着',
+  'standing': '主要站立',
+  'walking': '经常走动',
+  'physical': '较多体力活动',
+  'mixed': '混合或不固定',
+};
+const targetAllocationLabels = {
+  'automatic': '未锁定项目按当前阶段比例计算。',
+  'locked_kcal': '总热量采用你的锁定值。',
+  'locked_macros': '总热量由三项锁定宏量的供能计算。',
+  'locked_macros_minimum': '锁定宏量供能超过原自动建议，未锁定总热量按该供能生成。',
+};
+const measurementSourceNames = {
+  'manual': '手工记录',
+  'health_connect': 'Health Connect',
+  'apple_health': 'Apple 健康',
+  'manual_device_import': '手动导入的设备数据',
+};
 const scenarioNames = {
+  'any': '按偏好跨场景',
   'self_cook': '自己下厨',
   'takeout': '外卖',
   'dine_in': '堂食',

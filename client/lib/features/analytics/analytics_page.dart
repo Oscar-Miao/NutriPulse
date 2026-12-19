@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import '../../core/app_scope.dart';
 import '../../core/data.dart';
 import '../../ui/design.dart';
+import '../../ui/snapshot_data.dart';
 import 'charts.dart';
+import 'diagnosis_view.dart';
+import 'macro_percentages.dart';
 
 class AnalyticsPage extends StatefulWidget {
   const AnalyticsPage({super.key});
@@ -15,12 +18,17 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
   DateTime end = userToday();
   int selection = 0;
   Json? diagnosis;
+  String? diagnosisScope;
   bool diagnosing = false;
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context), range = periodRange(period, end);
     final query = 'start=${range.start}&end=${range.end}';
-    return RemoteData<List<Json>>(
+    final scope = '${app.api.baseUrl}|$query';
+    return SnapshotData<List<Json>>(
+      page: 'analytics',
+      identity: '$query|$period',
+      decode: records,
       revision: app.revision + selection,
       load: () => Future.wait([
         app.api.get(
@@ -31,13 +39,15 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
         app.api.get('/analytics/habits?$query'),
         app.api.get('/analytics/diagnostics?$query'),
       ]),
-      builder: (data) {
+      builder: (data, readOnly) {
         final series = data[0].rows('series'),
             macro = data[1],
             habits = data[3];
         double sum(String key) => series.fold(0, (a, s) => a + s.n(key));
         final targetDays = sum('target_days'), days = sum('days');
-        final latest = diagnosis ?? data[4].rows('items').firstOrNull;
+        final latest =
+            (diagnosisScope == scope ? diagnosis : null) ??
+            data[4].rows('items').firstOrNull;
         final actual = macro.obj('actual'),
             grams = [
               actual.n('carb_g'),
@@ -45,7 +55,16 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
               actual.n('fat_g'),
             ];
         final macroEnergy = grams[0] * 4 + grams[1] * 4 + grams[2] * 9;
+        final percentages = macroPercentages(grams);
+        final target = macro.obj('target');
+        final targetGrams = [
+          target.n('carb_g'),
+          target.n('protein_g'),
+          target.n('fat_g'),
+        ];
+        final targetPercentages = macroPercentages(targetGrams);
         return PageBody(
+          readOnly: readOnly,
           refresh: () async => app.refresh(),
           children: [
             title('数据洞察', subtitle: 'ANALYTICS HUB · 看见每一天的改变'),
@@ -142,9 +161,28 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                   note('摄入 ↑  ·  消耗 ↓  ·  净差为摄入减总消耗'),
                   SizedBox(
                     height: 220,
-                    child: CustomPaint(
-                      painter: EnergyPainter(series),
-                      child: const SizedBox.expand(),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => Semantics(
+                        label: '能量图，点击查看对应周期明细',
+                        button: true,
+                        child: GestureDetector(
+                          onTapUp: series.isEmpty
+                              ? null
+                              : (details) {
+                                  final index =
+                                      ((details.localPosition.dx - 35) /
+                                              (constraints.maxWidth - 43) *
+                                              series.length)
+                                          .floor()
+                                          .clamp(0, series.length - 1);
+                                  detailSheet(context, [series[index]]);
+                                },
+                          child: CustomPaint(
+                            painter: EnergyPainter(series),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                   Wrap(
@@ -187,7 +225,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                                     .clamp(1, 100000000),
                                 child: Container(
                                   height: 13,
-                                  color: [P.green, P.blue, P.yellow][i],
+                                  color: [P.carb, P.blue, P.yellow][i],
                                 ),
                               ),
                         ],
@@ -203,14 +241,19 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                               metric(
                                 ['碳水 g', '蛋白质 g', '脂肪 g'][i],
                                 grams[i],
-                                color: [P.green, P.blue, P.yellow][i],
+                                color: [P.carb, P.blue, P.yellow][i],
                                 digits: 1,
                               ),
                               note(
-                                macroEnergy == 0
+                                percentages == null
                                     ? '--'
-                                    : '${display(grams[i] * (i == 2 ? 9 : 4) * 100 / macroEnergy)}%',
+                                    : '${percentages[i]}%',
                               ),
+                              if (macro.n('target_days') > 0) ...[
+                                note('目标 ${display(targetGrams[i], 1)}g'),
+                                if (targetPercentages != null)
+                                  note('目标供能 ${targetPercentages[i]}%'),
+                              ],
                             ],
                           ),
                         ),
@@ -274,31 +317,29 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                     trailing: const Icon(Icons.auto_awesome, color: P.green),
                   ),
                   if (latest == null) note('结合所选周期的真实账本生成观察与建议。'),
-                  if (latest != null) ...[
-                    note(
-                      '版本 ${latest['version'] ?? '--'} · 来源 ${latest['source']} · ${latest['created_at'] ?? ''}',
-                    ),
-                    for (final o in (latest['observations'] as List?) ?? [])
-                      Text('• $o'),
-                    const SizedBox(height: 10),
-                    for (final a in (latest['advice'] as List?) ?? [])
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Text(a.toString()),
-                      ),
-                  ],
+                  if (latest != null) DiagnosisView(latest),
                   action(
                     diagnosing ? '正在分析…' : '生成本期诊断',
                     diagnosing
                         ? null
                         : () async {
+                            final requestedSelection = selection;
+                            final requestedServer = app.api.baseUrl;
                             setState(() => diagnosing = true);
                             await runTask(context, () async {
                               final value = await app.api.post(
                                 '/analytics/diagnostics',
                                 {'start': range.start, 'end': range.end},
                               );
-                              if (mounted) setState(() => diagnosis = value);
+                              if (mounted &&
+                                  selection == requestedSelection &&
+                                  app.api.baseUrl == requestedServer) {
+                                setState(() {
+                                  diagnosis = value;
+                                  diagnosisScope = scope;
+                                });
+                                app.refresh();
+                              }
                             });
                             if (mounted) setState(() => diagnosing = false);
                           },
@@ -314,7 +355,10 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                               .map(
                                 (item) => SimpleDialogOption(
                                   onPressed: () {
-                                    setState(() => diagnosis = item);
+                                    setState(() {
+                                      diagnosis = item;
+                                      diagnosisScope = scope;
+                                    });
                                     Navigator.pop(c);
                                   },
                                   child: Text(

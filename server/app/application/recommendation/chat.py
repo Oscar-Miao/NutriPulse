@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import nullcontext
 
 from app.application.analytics.service import day_summary
+from app.domain.dietary import violates_pattern
 from app.application.nutrition.service import create_meal
-from app.application.profile.service import get_profile
+from app.application.profile.service import get_profile, check_profile_context, check_nutrition_eligibility, check_dietary_constraints
 from app.application.recommendation.service import (_candidate_rows, _ingredient_nutrition,
                                                     _violates_ingredients, _within_energy_budget)
 from app.infrastructure.agent.gateway import invoke
+from app.infrastructure.agent.operation import AgentOperation
+from app.infrastructure.agent import chat_memory
+from app.infrastructure.agent.sharing import POLICY_LOCK, policy_row, check_policy_version
 from app.infrastructure.db.database import connect, row_dict, transaction
 from app.shared.errors import ApiError, require
 from app.shared.util import USER_ID, as_json, json_value, new_id, today, utc_now
@@ -25,11 +30,12 @@ def _agent_number(value, label: str, minimum: float, maximum: float) -> float:
 
 
 def _safe_recipes(state: dict, budget: dict) -> dict[str, dict]:
+    check_dietary_constraints(state)
     dining = state["dining"]
     excluded = {str(x).lower() for x in state["allergies"] + state["restrictions"]}
     safe = {}
     for recipe in _candidate_rows():
-        if recipe["scenario"] != dining["preferred_scenario"]:
+        if dining['preferred_scenario'] != 'any' and recipe["scenario"] != dining["preferred_scenario"]:
             continue
         cost = recipe["estimated_cost_cny"]
         if dining["max_cost_cny"] is not None and (cost is None or cost > dining["max_cost_cny"]):
@@ -77,6 +83,7 @@ def _canonical_proposal(proposal: dict, state: dict, budget: dict) -> dict:
 
 
 def _check_proposal(proposal: dict, state: dict, budget: dict) -> None:
+    check_dietary_constraints(state)
     require(proposal.get("meal_type") in ("breakfast", "lunch", "dinner", "snack") and
             isinstance(proposal.get("items"), list) and 1 <= len(proposal["items"]) <= 30,
             "Agent 方案格式无效", "AGENT_INVALID_RESPONSE")
@@ -102,10 +109,10 @@ def _check_proposal(proposal: dict, state: dict, budget: dict) -> None:
         if excluded and food is not None and name != food["name"].lower():
             raise ApiError("HARD_CONSTRAINT_UNVERIFIED", "食物名称与已核验食材不一致，无法确认过敏安全", 409)
         tokens = {name, str(item.get("food_id", "")).lower()} | actual_allergens | {x.lower() for x in declared}
-        if food and ("vegetarian" in excluded or "素食" in excluded) and food["id"] in {"chicken", "beef", "salmon"}:
-            raise ApiError("HARD_CONSTRAINT_VIOLATION", "方案不符合素食限制", 409)
-        if food and ("vegan" in excluded or "纯素" in excluded) and food["id"] in {"chicken", "beef", "salmon", "egg", "yogurt"}:
-            raise ApiError("HARD_CONSTRAINT_VIOLATION", "方案不符合纯素限制", 409)
+        if food and excluded and not food['verified']:
+            raise ApiError('HARD_CONSTRAINT_UNVERIFIED', '食材未经核验，不能确认满足当前限制', 409)
+        if food and violates_pattern({food['id']}, excluded):
+            raise ApiError('HARD_CONSTRAINT_VIOLATION', '方案不符合当前饮食模式或认证要求', 409)
         if excluded & tokens:
             raise ApiError("HARD_CONSTRAINT_VIOLATION", "方案触及过敏原或忌口，已拦截", 409)
         if excluded and food is None:
@@ -118,29 +125,46 @@ def _check_proposal(proposal: dict, state: dict, budget: dict) -> None:
 def new_chat() -> dict:
     profile = get_profile()["profile"]
     ident = new_id()
-    with transaction() as db:
-        db.execute("INSERT INTO chat_sessions(id,user_id,purpose,profile_version) VALUES (?,?,'meal_decision',?)",
-                   (ident, USER_ID, profile["profile_version"]))
+    with POLICY_LOCK, transaction() as db:
+        db.execute("INSERT INTO chat_sessions(id,user_id,purpose,profile_version,last_activity_at) VALUES (?,?,'meal_decision',?,?)",
+                   (ident, USER_ID, profile["profile_version"], utc_now()))
+        if policy_row(db)['chat_retention_days'] == 0:
+            chat_memory.put_messages(ident, [])
     return {"id": ident, "status": "ACTIVE", "messages": []}
 
 
 def get_chat(chat_id: str) -> dict:
-    with connect() as db:
+    with POLICY_LOCK, connect() as db:
         session = row_dict(db.execute("SELECT * FROM chat_sessions WHERE id=? AND user_id=?", (chat_id, USER_ID)).fetchone())
         if not session:
             raise ApiError("NOT_FOUND", "对话不存在", 404)
-        messages = [dict(r) for r in db.execute("SELECT * FROM chat_messages WHERE session_id=? ORDER BY created_at,rowid", (chat_id,))]
+        policy = policy_row(db)
+        retained = policy['chat_retention_days'] > 0
+        memory = chat_memory.messages(chat_id) if not retained else None
+        messages = [dict(r) for r in db.execute("""SELECT * FROM chat_messages WHERE session_id=?
+            AND datetime(created_at)>datetime('now',?) ORDER BY created_at,rowid""",
+                                               (chat_id, f"-{policy['chat_retention_days']} days"))] if retained else (memory or [])
+        pending = db.execute("""SELECT id,status FROM agent_tasks WHERE user_id=? AND kind='food_chat'
+            AND scope_key=? AND status IN ('QUEUED','PROCESSING')""", (USER_ID, chat_id)).fetchone()
     for message in messages:
-        message["structured_payload"] = json.loads(message.pop("structured_payload_json")) if message["structured_payload_json"] else None
-    return {"session": session, "messages": messages}
+        if 'structured_payload_json' in message:
+            message["structured_payload"] = json.loads(message.pop("structured_payload_json")) if message["structured_payload_json"] else None
+    return {"session": session, "messages": messages,
+            "pending_task": dict(pending) if pending else None,
+            'history_retained': retained, 'context_expired': not retained and memory is None,
+            'policy_version': policy['version']}
 
 
-def send_message(chat_id: str, content: str) -> dict:
+def send_message(chat_id: str, content: str, *, operation: AgentOperation | None = None) -> dict:
     session = get_chat(chat_id)
     require(session["session"]["status"] == "ACTIVE", "对话已结束")
-    content = str(content).strip()
-    require(1 <= len(content) <= 1000, "消息需在 1-1000 字之间")
+    require(not session['context_expired'], '此未保存会话已过期，请新建对话', 'CHAT_CONTEXT_EXPIRED')
+    if operation is None:
+        # Task submissions validate this before enqueueing; direct callers enter here.
+        require(isinstance(content, str) and 1 <= len(content.strip()) <= 1000, "消息需在 1-1000 字之间")
+    content = content.strip()
     state = get_profile()
+    check_nutrition_eligibility(state)
     budget = day_summary(today())
     with connect() as db:
         catalog = [{"id": r["id"], "name": r["name"]} for r in db.execute("SELECT id,name FROM food_items ORDER BY id")]
@@ -158,58 +182,96 @@ def send_message(chat_id: str, content: str) -> dict:
                                       "nutrition": value["nutrition"]}
                                      for key, value in safe_recipes.items()]},
         "instruction": "用中文多轮澄清并提出饮食方案。只返回 JSON：reply 字符串；可选 proposal 对象含 meal_type 和 recipe_id（从 safe_recipes 选择），服务端会按菜谱重建食材与价格。未设置价格上限时，也可返回含 items 的自由方案，每项提供 name、food_id、grams、kcal、allergens。过敏原、忌口与价格上限是绝对约束。"
-    })
+    }, operation=operation)
     reply = response.get("reply")
     require(isinstance(reply, str) and 1 <= len(reply) <= 4000, "Agent 回复格式无效", "AGENT_INVALID_RESPONSE")
     proposal = response.get("proposal")
     if proposal is not None:
         require(isinstance(proposal, dict), "Agent 方案格式无效", "AGENT_INVALID_RESPONSE")
         proposal = _canonical_proposal(proposal, state, budget)
-        _check_proposal(proposal, state, budget)
-    with transaction() as db:
-        db.execute("INSERT INTO chat_messages(id,session_id,role,content_redacted) VALUES (?,?,?,?)",
-                   (new_id(), chat_id, "user", content))
-        db.execute("""INSERT INTO chat_messages(id,session_id,role,content_redacted,structured_payload_json)
-            VALUES (?,?,?,?,?)""", (new_id(), chat_id, "assistant", reply,
-                                    as_json(proposal) if proposal is not None else None))
-    return {"reply": reply, "proposal": proposal, "chat_id": chat_id}
+    result = {"reply": reply, "proposal": proposal, "chat_id": chat_id}
+    with POLICY_LOCK:
+        with operation.lock if operation else nullcontext(), transaction() as db:
+            check_policy_version(db, session['policy_version'])
+            if operation:
+                operation.check_active(db)
+            check_profile_context(db, state)
+            live = db.execute('SELECT status FROM chat_sessions WHERE id=? AND user_id=?', (chat_id, USER_ID)).fetchone()
+            require(live is not None and live['status'] == 'ACTIVE', '对话已结束或已清除')
+            if proposal is not None:
+                _check_proposal(proposal, state, day_summary(today()))
+            retained = policy_row(db)['chat_retention_days'] > 0
+            if retained:
+                db.execute("INSERT INTO chat_messages(id,session_id,role,content_redacted) VALUES (?,?,?,?)",
+                           (new_id(), chat_id, "user", content))
+                db.execute("""INSERT INTO chat_messages(id,session_id,role,content_redacted,structured_payload_json)
+                    VALUES (?,?,?,?,?)""", (new_id(), chat_id, "assistant", reply,
+                                            as_json(proposal) if proposal is not None else None))
+            db.execute('UPDATE chat_sessions SET last_activity_at=? WHERE id=?', (utc_now(), chat_id))
+            if operation:
+                operation.complete(db, result, persist_result=retained)
+        if not retained:
+            chat_memory.put_messages(chat_id, session['messages'] + [
+                {'role': 'user', 'content_redacted': content, 'structured_payload': None},
+                {'role': 'assistant', 'content_redacted': reply, 'structured_payload': proposal}])
+            if operation:
+                chat_memory.put_result(operation.id, chat_id, result)
+    return result
+
+
+def close_chat(chat_id: str) -> dict:
+    with POLICY_LOCK, transaction() as db:
+        session = db.execute('SELECT status FROM chat_sessions WHERE id=? AND user_id=?', (chat_id, USER_ID)).fetchone()
+        if session is None:
+            raise ApiError('NOT_FOUND', '对话不存在', 404)
+        retained = policy_row(db)['chat_retention_days'] > 0
+        if retained:
+            return {'id': chat_id, 'status': session['status'], 'history_retained': True}
+        db.execute("""UPDATE chat_sessions SET status='CLOSED',ended_at=? WHERE id=? AND status='ACTIVE'""",
+                   (utc_now(), chat_id))
+        chat_memory.clear_chat(chat_id)
+    return {'id': chat_id, 'status': 'CLOSED' if session['status'] == 'ACTIVE' else session['status'],
+            'history_retained': False}
 
 
 def accept_proposal(chat_id: str, idempotency_key: str | None = None) -> dict:
-    chat = get_chat(chat_id)
-    with connect() as db:
-        previous = db.execute("""SELECT id,status,deleted_at FROM meals WHERE user_id=?
-            AND source_type='chat_agent' AND source_ref_id=?""", (USER_ID, chat_id)).fetchone()
-    if previous:
-        if previous["deleted_at"] is not None:
-            raise ApiError("ALREADY_REMOVED", "这份对话方案已删除；请重新开始对话", 409)
-        return {"meal_id": previous["id"], "status": previous["status"]}
-    require(chat["session"]["status"] == "ACTIVE", "对话已结束")
-    proposals = [m["structured_payload"] for m in chat["messages"] if m["role"] == "assistant" and m["structured_payload"]]
-    require(bool(proposals), "对话尚无可确认方案")
-    proposal = proposals[-1]
-    state = get_profile()
-    budget = day_summary(today())
-    if proposal.get("recipe_id"):
-        refreshed = _canonical_proposal(proposal, state, budget)
-        if refreshed != proposal:
-            raise ApiError("HARD_CONSTRAINT_VIOLATION", "菜谱数据已变化，请重新确认方案", 409)
-    else:
-        proposal = _canonical_proposal(proposal, state, budget)
-    _check_proposal(proposal, state, budget)
-    items = []
-    for item in proposal["items"]:
-        recorded = {"display_name": item["name"], "amount": item["grams"],
-                    "unit": "g", "grams": item["grams"], "kcal": item["kcal"]}
-        for key in ("carb_g", "protein_g", "fat_g", "fiber_g"):
-            if key in item and item[key] is not None:
-                recorded[key] = item[key]
-        items.append(recorded)
-    # The chat session is the business idempotency boundary, not a fresh
-    # client-generated request key on every tap.
-    meal = create_meal({"meal_type": proposal["meal_type"], "status": "PLANNED", "items": items,
-                        "source_type": "chat_agent", "source_ref_id": chat_id},
-                       f"chat-{chat_id}")
-    with transaction() as db:
-        db.execute("UPDATE chat_sessions SET status='ACCEPTED',ended_at=? WHERE id=?", (utc_now(), chat_id))
-    return {"meal_id": meal["id"], "status": "PLANNED"}
+    with POLICY_LOCK:
+        chat = get_chat(chat_id)
+        with connect() as db:
+            previous = db.execute("""SELECT id,status,deleted_at FROM meals WHERE user_id=?
+                AND source_type='chat_agent' AND source_ref_id=?""", (USER_ID, chat_id)).fetchone()
+        if previous:
+            if previous["deleted_at"] is not None:
+                raise ApiError("ALREADY_REMOVED", "这份对话方案已删除；请重新开始对话", 409)
+            return {"meal_id": previous["id"], "status": previous["status"]}
+        require(chat["session"]["status"] == "ACTIVE", "对话已结束")
+        proposals = [m["structured_payload"] for m in chat["messages"] if m["role"] == "assistant" and m["structured_payload"]]
+        require(bool(proposals), "对话尚无可确认方案")
+        proposal = proposals[-1]
+        state = get_profile()
+        check_nutrition_eligibility(state)
+        budget = day_summary(today())
+        if proposal.get("recipe_id"):
+            refreshed = _canonical_proposal(proposal, state, budget)
+            if refreshed != proposal:
+                raise ApiError("HARD_CONSTRAINT_VIOLATION", "菜谱数据已变化，请重新确认方案", 409)
+        else:
+            proposal = _canonical_proposal(proposal, state, budget)
+        _check_proposal(proposal, state, budget)
+        items = []
+        for item in proposal["items"]:
+            recorded = {"display_name": item["name"], "amount": item["grams"],
+                        "unit": "g", "grams": item["grams"], "kcal": item["kcal"]}
+            for key in ("carb_g", "protein_g", "fat_g", "fiber_g"):
+                if key in item and item[key] is not None:
+                    recorded[key] = item[key]
+            items.append(recorded)
+        # The chat session is the business idempotency boundary, not a fresh
+        # client-generated request key on every tap.
+        meal = create_meal({"meal_type": proposal["meal_type"], "status": "PLANNED", "items": items,
+                            "source_type": "chat_agent", "source_ref_id": chat_id},
+                           f"chat-{chat_id}")
+        with transaction() as db:
+            db.execute("UPDATE chat_sessions SET status='ACCEPTED',ended_at=? WHERE id=?", (utc_now(), chat_id))
+        chat_memory.clear_chat(chat_id)
+        return {"meal_id": meal["id"], "status": "PLANNED"}

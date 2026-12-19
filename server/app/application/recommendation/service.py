@@ -6,8 +6,11 @@ import logging
 import hashlib
 
 from app.application.analytics.service import day_summary
+from app.domain.dietary import violates_pattern, CUISINES, SPICE_LEVELS, SCENARIOS
 from app.application.nutrition.service import create_meal
-from app.application.profile.service import get_profile
+from app.application.profile.service import get_profile, check_profile_context, check_nutrition_eligibility, check_dietary_constraints
+from app.application.profile.data_policy import get_settings
+from app.infrastructure.agent.sharing import POLICY_LOCK, check_policy_version
 from app.application.recommendation.scoring import score_candidate, scoring_config
 from app.infrastructure.agent.gateway import configured, invoke
 from app.infrastructure.db.database import connect, row_dict, transaction
@@ -34,11 +37,7 @@ def _violates_ingredients(ingredients: list[dict], excluded: set[str]) -> bool:
     if any(excluded & set(json_value(x.get("allergens_json"), [])) for x in ingredients):
         return True
     ids = {x["food_id"] for x in ingredients}
-    if ("vegetarian" in excluded or "素食" in excluded) and ids & {"chicken", "beef", "salmon"}:
-        return True
-    if ("vegan" in excluded or "纯素" in excluded) and ids & {"chicken", "beef", "salmon", "egg", "yogurt"}:
-        return True
-    return False
+    return violates_pattern(ids, excluded)
 
 
 def _within_energy_budget(kcal: float, remaining_kcal: float) -> bool:
@@ -55,10 +54,13 @@ def recommend(data: dict) -> dict:
     day = valid_date(data.get("local_date") or today())
     meal_type = data.get("meal_type", "dinner")
     require(meal_type in ("breakfast", "lunch", "dinner", "snack"), "餐别无效")
+    policy_version = get_settings()['version']
     state, profile = day_summary(day), get_profile()
+    check_nutrition_eligibility(profile)
+    check_dietary_constraints(profile)
     dining = profile["dining"]
     scenario = data.get("scenario") or dining["preferred_scenario"]
-    require(scenario in ("self_cook", "takeout", "dine_in", "convenience"), "场景无效")
+    require(scenario in ("self_cook", "takeout", "dine_in", "convenience", 'any'), "场景无效")
     max_cost = dining["max_cost_cny"]
     max_minutes = dining["max_cook_minutes"]
     flavors = set(dining["flavors"])
@@ -72,6 +74,7 @@ def recommend(data: dict) -> dict:
     goal_type = profile["goal"]["goal_type"] if profile["goal"] else None
     weights, ranking_version = scoring_config()
     with connect() as db:
+        food_names = {row['id']: row['name'] for row in db.execute('SELECT id,name FROM food_items')}
         feedback = {row["recipe_id"]: row["feedback_type"] for row in db.execute(
             "SELECT recipe_id,feedback_type FROM recommendation_feedback WHERE user_id=?", (USER_ID,))}
         recent = {row["recipe_id"]: row["meal_count"] for row in db.execute("""
@@ -83,13 +86,13 @@ def recommend(data: dict) -> dict:
             GROUP BY i.candidate_ref_id""", (USER_ID, day, day))}
     candidates = []
     for recipe in _candidate_rows():
-        if recipe["scenario"] != scenario:
+        if scenario != 'any' and recipe["scenario"] != scenario:
             continue
         # Unknown prices cannot be claimed to fit a monetary ceiling.
         if max_cost is not None and (recipe["estimated_cost_cny"] is None or
                                      recipe["estimated_cost_cny"] > max_cost):
             continue
-        if scenario == "self_cook" and max_minutes is not None and \
+        if recipe['scenario'] == "self_cook" and max_minutes is not None and \
                 recipe["prep_minutes"] + recipe["cook_minutes"] > max_minutes:
             continue
         allergens = set(json_value(recipe["allergens_json"], []))
@@ -104,13 +107,18 @@ def recommend(data: dict) -> dict:
         if state["has_target"] and not _within_energy_budget(nutrition["kcal"], remaining):
             continue
         opinion = feedback.get(recipe["id"])
-        score, components = score_candidate(nutrition=nutrition, desired_kcal=desired,
+        score, components, preference_evidence = score_candidate(nutrition=nutrition, desired_kcal=desired,
             macro_gaps=macro_gaps, meal_fraction=meal_fraction, goal_type=goal_type,
             ingredients=ingredients, recipe_flavors=set(json_value(recipe["flavors_json"], [])),
             preferred_flavors=flavors, preferences=profile["preferences"],
+            flavor_weights=dining['flavor_weights'], recipe_cuisine=recipe['cuisine_code'],
+            recipe_spice=recipe['spice_level'], recipe_scenario=recipe['scenario'], requested_scenario=scenario,
             recent_count=recent.get(recipe["id"], 0), feedback_type=opinion, weights=weights)
+        for detail in preference_evidence:
+            if detail['category'] in ('like_food', 'dislike_food'):
+                detail['label'] = food_names.get(detail['value_code'], detail['value_code'])
         candidates.append({"recipe": recipe, "nutrition": nutrition, "score": score,
-                           "score_components": components, "feedback_type": opinion})
+                           "score_components": components, 'preference_evidence': preference_evidence, "feedback_type": opinion})
     candidates.sort(key=lambda x: (x["feedback_type"] is not None,
                                    -x["score"], x["recipe"]["id"]))
     agent_reasons = {}
@@ -127,21 +135,20 @@ def recommend(data: dict) -> dict:
                 "allergies": profile["allergies"], "restrictions": profile["restrictions"],
                 "safe_candidates": [{"id": x["recipe"]["id"], "name": x["recipe"]["name"],
                                      "nutrition": x["nutrition"],
+                                     'server_score': x['score'], 'score_components': x['score_components'],
+                                     'preference_evidence': x['preference_evidence'],
                                      "estimated_cost_cny": x["recipe"]["estimated_cost_cny"],
                                      "total_minutes": x["recipe"]["prep_minutes"] + x["recipe"]["cook_minutes"]}
                                     for x in candidates],
-                "instruction": "只能在 safe_candidates 内排序；返回 recipe_ids 数组，可选 reasons_by_id 和 modifications_by_id 对象。不得新增候选或食材。"
+                "instruction": "只能解释 safe_candidates；返回 recipe_ids 数组标明解释对象，可选 reasons_by_id 和 modifications_by_id。不得新增候选或食材，最终排序采用服务器分数。"
             }, timeout=15)
             ordered = output.get("recipe_ids")
             allowed = {x["recipe"]["id"]: x for x in candidates}
             if isinstance(ordered, list) and ordered and all(isinstance(x, str) and x in allowed for x in ordered):
-                unique = list(dict.fromkeys(ordered))
-                candidates = [allowed[x] for x in unique] + [x for x in candidates if x["recipe"]["id"] not in unique]
+                # The configured scoring rule remains authoritative. The model
+                # may explain safe candidates but cannot erase user priorities.
                 agent_reasons = output.get("reasons_by_id") if isinstance(output.get("reasons_by_id"), dict) else {}
                 agent_modifications = output.get("modifications_by_id") if isinstance(output.get("modifications_by_id"), dict) else {}
-                # Model ordering must not silently erase explicit negative feedback.
-                candidates.sort(key=lambda x: {"REPEATED": 1, "DISLIKE": 2,
-                                               "UNSUITABLE": 2}.get(x["feedback_type"], 0))
                 source = "agent-v1"
         except ApiError as error:
             logging.warning("meal recommendation agent unavailable: %s", error.code)
@@ -171,14 +178,23 @@ def recommend(data: dict) -> dict:
     session_id = new_id()
     context = {"has_target": state["has_target"], "remaining_kcal": remaining,
                "desired_kcal": desired, "macro_gaps": macro_gaps,
-               "allergies": profile["allergies"], "restrictions": profile["restrictions"],
-               "goal_type": goal_type, "scenario": scenario, "dining": dining,
+               "allergies": profile["allergies"], 'allergy_severities': profile['allergy_severities'],
+               "restrictions": profile["restrictions"],
+               "goal_type": goal_type, "scenario": scenario, "dining": dining, 'preferences': profile['preferences'],
                "feedback": feedback, "recent_recipe_counts": recent,
                "scoring_weights": weights, "ranking_version": ranking_version,
-               "score_components": {x["recipe"]["id"]: x["score_components"] for x in candidates}}
+               "score_components": {x["recipe"]["id"]: x["score_components"] for x in candidates},
+               'preference_evidence': {x['recipe']['id']: x['preference_evidence'] for x in candidates},
+               'recipe_features': {x['recipe']['id']: {key: x['recipe'][key] for key in
+                   ('cuisine_code', 'spice_level', 'scenario', 'preference_metadata_source', 'flavors_json')} |
+                   {'cuisine_label': CUISINES.get(x['recipe']['cuisine_code']),
+                    'spice_label': SPICE_LEVELS.get(x['recipe']['spice_level']),
+                    'scenario_label': SCENARIOS.get(x['recipe']['scenario'])} for x in candidates}}
     if blind_box is not None:
         context["blind_box"] = blind_box
-    with transaction() as db:
+    with POLICY_LOCK, transaction() as db:
+        check_policy_version(db, policy_version)
+        check_profile_context(db, profile)
         db.execute("""INSERT INTO recommendation_sessions(id,user_id,local_date,meal_type,
             context_snapshot_json,constraint_version,status) VALUES (?,?,?,?,?,?,'PRESENTED')""",
             (session_id, USER_ID, day, meal_type, as_json(context), source))
@@ -214,11 +230,19 @@ def get_recommendations(session_id: str) -> dict:
             FROM recommendation_items i LEFT JOIN recipes r ON r.id=i.candidate_ref_id
             LEFT JOIN recommendation_feedback f ON f.user_id=? AND f.recipe_id=i.candidate_ref_id
             WHERE i.session_id=? ORDER BY i.rank""", (USER_ID, session_id))]
+    context = json.loads(session['context_snapshot_json'])
     for item in items:
         item["nutrition"] = json_value(item.pop("nutrition_json"), {})
         item["reasons"] = json_value(item.pop("reason_json"), [])
         item["modifications"] = json_value(item.pop("modification_json"), [])
-        item["flavors"] = json_value(item.pop("flavors_json"), [])
+        item.pop('flavors_json')
+        item['preference_evidence'] = context.get('preference_evidence', {}).get(item['candidate_ref_id'])
+        item['recipe_features'] = context.get('recipe_features', {}).get(item['candidate_ref_id'])
+        item['score_components'] = context.get('score_components', {}).get(item['candidate_ref_id'])
+        item['ranking_version'] = context.get('ranking_version')
+        item['scoring_weights'] = context.get('scoring_weights')
+        item['scenario_mode'] = context.get('scenario')
+        item['flavors'] = json.loads(item['recipe_features']['flavors_json']) if item['recipe_features'] is not None else None
     return {"session": session, "items": items}
 
 
@@ -246,64 +270,67 @@ def submit_feedback(item_id: str, feedback_type: str) -> dict:
 
 
 def accept(item_id: str, idempotency_key: str | None = None, servings: float = 1.0) -> dict:
-    try:
-        servings = float(servings)
-    except (ValueError, TypeError):
-        raise ApiError("VALIDATION_ERROR", "份数无效")
-    require(servings in (0.5, 1.0, 1.5, 2.0), "份数需为 0.5、1、1.5 或 2")
-    with connect() as db:
-        row = db.execute("""SELECT i.*,s.local_date,s.meal_type,s.user_id,s.status AS session_status
-            FROM recommendation_items i JOIN recommendation_sessions s ON s.id=i.session_id
-            WHERE i.id=? AND s.user_id=?""", (item_id, USER_ID)).fetchone()
-        if not row:
-            raise ApiError("NOT_FOUND", "推荐项不存在", 404)
-        old = db.execute("""SELECT id,status,deleted_at FROM meals
-            WHERE user_id=? AND source_type='recommendation' AND source_ref_id=?""",
-            (USER_ID, item_id)).fetchone()
-        if old:
-            if old["deleted_at"] is not None:
-                raise ApiError("ALREADY_REMOVED", "这道推荐餐已删除；请重新生成推荐", 409)
-            return {"meal_id": old["id"], "status": old["status"]}
-        recipe = db.execute("SELECT * FROM recipes WHERE id=?", (row["candidate_ref_id"],)).fetchone()
-        ingredients = [dict(r) for r in db.execute("""SELECT f.*,ri.grams FROM recipe_ingredients ri
-            JOIN food_items f ON f.id=ri.food_id WHERE ri.recipe_id=?""", (recipe["id"],))]
-    profile = get_profile()
-    excluded = set(profile["allergies"]) | set(profile["restrictions"])
-    dining = profile["dining"]
-    cost = recipe["estimated_cost_cny"]
-    if dining["max_cost_cny"] is not None and (cost is None or cost * servings > dining["max_cost_cny"]):
-        raise ApiError("HARD_CONSTRAINT_VIOLATION", "当前份数超出单餐估算预算，请减少份数或重新推荐", 409)
-    if recipe["scenario"] == "self_cook" and dining["max_cook_minutes"] is not None and \
-            recipe["prep_minutes"] + recipe["cook_minutes"] > dining["max_cook_minutes"]:
-        raise ApiError("HARD_CONSTRAINT_VIOLATION", "菜谱不再符合烹饪时长限制，请重新推荐", 409)
-    if excluded & set(json_value(recipe["allergens_json"], [])):
-        raise ApiError("HARD_CONSTRAINT_VIOLATION", "个人过敏或忌口配置已改变，请重新推荐", 409)
-    if _violates_ingredients([{"food_id": f["id"], "name": f["name"],
-                              "allergens_json": f["allergens_json"], "verified": f["verified"]}
-                             for f in ingredients], excluded):
-        raise ApiError("HARD_CONSTRAINT_VIOLATION", "个人饮食限制已改变，请重新推荐", 409)
-    budget = day_summary(row["local_date"])
-    if budget["has_target"]:
-        nutrition = json_value(row["nutrition_json"], {})
-        if not _within_energy_budget(float(nutrition.get("kcal", 0.0)) * servings,
-                                     float(budget["energy"]["remaining_kcal"])):
-            raise ApiError("HARD_CONSTRAINT_VIOLATION", "当前份数超出当日剩余热量，请减少份数或重新推荐", 409)
-    items = [{"food_id": f["id"], "display_name": f["name"], "amount": round(f["grams"] * servings, 1), "unit": "g",
-              "grams": round(f["grams"] * servings, 1), "kcal": round(f["kcal"] * f["grams"] * servings / 100, 1),
-              "carb_g": round(f["carb_g"] * f["grams"] * servings / 100, 1),
-              "protein_g": round(f["protein_g"] * f["grams"] * servings / 100, 1),
-              "fat_g": round(f["fat_g"] * f["grams"] * servings / 100, 1),
-              "fiber_g": round(f["fiber_g"] * f["grams"] * servings / 100, 1)} for f in ingredients]
-    # One recommendation item may produce only one planned meal, regardless
-    # of transport-level request keys or repeated confirmation taps.
-    meal = create_meal({"local_date": row["local_date"], "meal_type": row["meal_type"],
-                        "status": "PLANNED", "source_type": "recommendation",
-                        "source_ref_id": item_id, "note": f"{recipe['name']} ×{servings:g}", "items": items},
-                       f"recommendation-{item_id}")
-    with transaction() as db:
-        db.execute("UPDATE recommendation_items SET accepted_at=COALESCE(accepted_at,?) WHERE id=?", (utc_now(), item_id))
-        db.execute("UPDATE recommendation_sessions SET status='ACCEPTED' WHERE id=?", (row["session_id"],))
-    return {"meal_id": meal["id"], "status": meal["status"]}
+    with POLICY_LOCK:
+        try:
+            servings = float(servings)
+        except (ValueError, TypeError):
+            raise ApiError("VALIDATION_ERROR", "份数无效")
+        require(servings in (0.5, 1.0, 1.5, 2.0), "份数需为 0.5、1、1.5 或 2")
+        with connect() as db:
+            row = db.execute("""SELECT i.*,s.local_date,s.meal_type,s.user_id,s.status AS session_status
+                FROM recommendation_items i JOIN recommendation_sessions s ON s.id=i.session_id
+                WHERE i.id=? AND s.user_id=?""", (item_id, USER_ID)).fetchone()
+            if not row:
+                raise ApiError("NOT_FOUND", "推荐项不存在", 404)
+            old = db.execute("""SELECT id,status,deleted_at FROM meals
+                WHERE user_id=? AND source_type='recommendation' AND source_ref_id=?""",
+                (USER_ID, item_id)).fetchone()
+            if old:
+                if old["deleted_at"] is not None:
+                    raise ApiError("ALREADY_REMOVED", "这道推荐餐已删除；请重新生成推荐", 409)
+                return {"meal_id": old["id"], "status": old["status"]}
+            recipe = db.execute("SELECT * FROM recipes WHERE id=?", (row["candidate_ref_id"],)).fetchone()
+            ingredients = [dict(r) for r in db.execute("""SELECT f.*,ri.grams FROM recipe_ingredients ri
+                JOIN food_items f ON f.id=ri.food_id WHERE ri.recipe_id=?""", (recipe["id"],))]
+        profile = get_profile()
+        check_nutrition_eligibility(profile)
+        check_dietary_constraints(profile)
+        excluded = set(profile["allergies"]) | set(profile["restrictions"])
+        dining = profile["dining"]
+        cost = recipe["estimated_cost_cny"]
+        if dining["max_cost_cny"] is not None and (cost is None or cost * servings > dining["max_cost_cny"]):
+            raise ApiError("HARD_CONSTRAINT_VIOLATION", "当前份数超出单餐估算预算，请减少份数或重新推荐", 409)
+        if recipe["scenario"] == "self_cook" and dining["max_cook_minutes"] is not None and \
+                recipe["prep_minutes"] + recipe["cook_minutes"] > dining["max_cook_minutes"]:
+            raise ApiError("HARD_CONSTRAINT_VIOLATION", "菜谱不再符合烹饪时长限制，请重新推荐", 409)
+        if excluded & set(json_value(recipe["allergens_json"], [])):
+            raise ApiError("HARD_CONSTRAINT_VIOLATION", "个人过敏或忌口配置已改变，请重新推荐", 409)
+        if _violates_ingredients([{"food_id": f["id"], "name": f["name"],
+                                  "allergens_json": f["allergens_json"], "verified": f["verified"]}
+                                 for f in ingredients], excluded):
+            raise ApiError("HARD_CONSTRAINT_VIOLATION", "个人饮食限制已改变，请重新推荐", 409)
+        budget = day_summary(row["local_date"])
+        if budget["has_target"]:
+            nutrition = json_value(row["nutrition_json"], {})
+            if not _within_energy_budget(float(nutrition.get("kcal", 0.0)) * servings,
+                                         float(budget["energy"]["remaining_kcal"])):
+                raise ApiError("HARD_CONSTRAINT_VIOLATION", "当前份数超出当日剩余热量，请减少份数或重新推荐", 409)
+        items = [{"food_id": f["id"], "display_name": f["name"], "amount": round(f["grams"] * servings, 1), "unit": "g",
+                  "grams": round(f["grams"] * servings, 1), "kcal": round(f["kcal"] * f["grams"] * servings / 100, 1),
+                  "carb_g": round(f["carb_g"] * f["grams"] * servings / 100, 1),
+                  "protein_g": round(f["protein_g"] * f["grams"] * servings / 100, 1),
+                  "fat_g": round(f["fat_g"] * f["grams"] * servings / 100, 1),
+                  "fiber_g": round(f["fiber_g"] * f["grams"] * servings / 100, 1)} for f in ingredients]
+        # One recommendation item may produce only one planned meal, regardless
+        # of transport-level request keys or repeated confirmation taps.
+        meal = create_meal({"local_date": row["local_date"], "meal_type": row["meal_type"],
+                            "status": "PLANNED", "source_type": "recommendation",
+                            "source_ref_id": item_id, "note": f"{recipe['name']} ×{servings:g}", "items": items},
+                           f"recommendation-{item_id}")
+        with transaction() as db:
+            db.execute("UPDATE recommendation_items SET accepted_at=COALESCE(accepted_at,?) WHERE id=?", (utc_now(), item_id))
+            db.execute("UPDATE recommendation_sessions SET status='ACCEPTED' WHERE id=?", (row["session_id"],))
+        return {"meal_id": meal["id"], "status": meal["status"]}
 
 
 def recipe_detail(recipe_id: str) -> dict:
@@ -313,6 +340,7 @@ def recipe_detail(recipe_id: str) -> dict:
             recipe["allergens"] = json_value(recipe.pop("allergens_json"), [])
             recipe["nutrition_per_serving"] = _ingredient_nutrition(recipe["ingredients"])
             profile = get_profile()
+            check_dietary_constraints(profile)
             excluded = set(profile["allergies"]) | set(profile["restrictions"])
             recipe["matches_current_restrictions"] = not (
                 excluded & set(recipe["allergens"]) or

@@ -3,13 +3,26 @@
 from __future__ import annotations
 
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import logging
+from pathlib import Path
 from threading import Lock
+from traceback import walk_tb
+
+from app.shared.errors import ApiError
 
 
 _MAX_EVENTS = 500
 _events: deque[dict] = deque(maxlen=_MAX_EVENTS)
 _lock = Lock()
+_logger = logging.getLogger(__name__)
+
+
+def _prune_expired() -> None:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+    fresh = [event for event in _events if datetime.fromisoformat(event['at']) > cutoff]
+    _events.clear()
+    _events.extend(fresh)
 _modules = {
     "profile": "profile", "training-profile": "profile", "measurements": "profile",
     "goals": "profile", "preferences": "profile", "privacy": "privacy",
@@ -22,6 +35,24 @@ _modules = {
     "articles": "content", "diagnostics": "diagnostics", "health": "health",
     "auth": "auth",
 }
+
+
+def log_failure(context: str, error: BaseException, *, request_id: str | None = None) -> None:
+    """Keep exception types and call sites without messages, locals or private paths."""
+    failures = []
+    while error is not None:
+        failure = {
+            "type": type(error).__name__,
+            "frames": [{"file": Path(frame.f_code.co_filename).name,
+                        "function": frame.f_code.co_name, "line": line}
+                       for frame, line in walk_tb(error.__traceback__)],
+        }
+        if isinstance(error, ApiError):
+            failure["code"] = error.code
+        failures.append(failure)
+        error = error.__cause__ if error.__cause__ is not None else (
+            None if error.__suppress_context__ else error.__context__)
+    _logger.error("%s request_id=%s failures=%s", context, request_id, failures)
 
 
 def module_for_path(path: str) -> str:
@@ -45,6 +76,7 @@ def record_request(request_id: str, method: str, path: str, status: int,
         "exception_type": exception_type,
     }
     with _lock:
+        _prune_expired()
         _events.append(event)
 
 
@@ -52,6 +84,7 @@ def recent_requests(limit: int = 100) -> dict:
     if type(limit) is not int or not 1 <= limit <= _MAX_EVENTS:
         raise ValueError("limit must be between 1 and 500")
     with _lock:
+        _prune_expired()
         entries = [event.copy() for event in list(_events)[-limit:]]
         retained = len(_events)
     entries.reverse()

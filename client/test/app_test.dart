@@ -7,6 +7,18 @@ import 'package:nutripulse/core/native_device.dart';
 import 'package:nutripulse/main.dart';
 
 class MemoryDevice extends NativeDevice {
+  int photoDays = 7;
+  @override
+  Future<void> setPhotoRetention(int days) async {
+    photoDays = days;
+  }
+
+  @override
+  Future<Json> photoPolicy() async => {
+    'retention_days': photoDays,
+    'has_draft': false,
+    'expires_at': null,
+  };
   final values = <String, String>{};
   final cleared = <String>[];
   bool revoked = false;
@@ -37,6 +49,12 @@ class MemoryDevice extends NativeDevice {
 
 class HealthFixture extends MemoryDevice {
   @override
+  Future<Json> healthAccess({bool requestPermission = true}) async => {
+    'body_types': [],
+    'history_mode': 'recent',
+    'scopes': ['android.permission.health.READ_ACTIVE_CALORIES_BURNED'],
+  };
+  @override
   Future<Json> healthSamples({bool requestPermission = true}) async => {
     'samples': List.generate(
       501,
@@ -61,7 +79,7 @@ class HealthApi extends FixtureApi {
   }) async {
     calls.add({'method': method, 'path': path, 'data': data});
     return path == '/devices'
-        ? {'id': 'connection'}
+        ? {'id': 'c' * 32}
         : {'imported': (data!['samples'] as List).length};
   }
 }
@@ -73,6 +91,7 @@ class FixtureApi extends ApiClient {
     'id': 'meal1',
     'meal_type': 'breakfast',
     'status': 'PLANNED',
+    'version': '1:1',
     'items': [
       {'display_name': '测试早餐', 'amount': 100, 'unit': 'g', 'kcal': 116},
     ],
@@ -94,10 +113,33 @@ class FixtureApi extends ApiClient {
     String? key,
   }) async {
     calls.add({'method': method, 'path': path, 'data': data});
-    if (offline) throw ApiException('测试：电脑服务未连接');
-    if (path == '/profile') {
+    if (offline) throw ApiException('测试：电脑服务未连接', code: 'CONNECTION_ERROR');
+    if (path == '/privacy/settings') {
       return {
-        'profile': {'display_name': '朋友', 'activity_level': 'moderate'},
+        'agent_sharing_enabled': false,
+        'chat_retention_days': 90,
+        'photo_retention_days': 7,
+        'version': 1,
+        'audit_retention_days': 180,
+      };
+    }
+    if (path == '/profile' || path == '/profile?include_avatar=true') {
+      return {
+        'avatar': {
+          'version': '1:0',
+          'has_image': false,
+          'image_base64': null,
+          'image_sha256': null,
+          'mime_type': null,
+          'width': null,
+          'height': null,
+          'updated_at': null,
+        },
+        'profile': {
+          'display_name': '朋友',
+          'activity_level': 'moderate',
+          'version': '1:1',
+        },
         'target': target,
         'measurement': {},
         'training': {},
@@ -105,6 +147,7 @@ class FixtureApi extends ApiClient {
         'allergies': [],
         'restrictions': [],
         'preferences': [],
+        'preferences_version': '1:1',
         'dining': {'flavors': [], 'preferred_scenario': 'self_cook'},
       };
     }
@@ -122,6 +165,7 @@ class FixtureApi extends ApiClient {
       },
       'macros': {},
       'water_ml': 0,
+      'water_version': '1:0',
       'activity_goal_kcal': 300,
       'steps_source': null,
       'incomplete_macro_items': 0,
@@ -176,7 +220,7 @@ void main() {
       final app = AppController(api, device);
       await app.syncHealth();
       final batches = api.calls
-          .where((c) => c['path'] == '/devices/connection/samples')
+          .where((c) => c['path'] == '/devices/${'c' * 32}/samples')
           .map((c) => object(c['data']))
           .toList();
       expect(batches.length, 2);

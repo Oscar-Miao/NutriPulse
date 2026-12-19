@@ -14,7 +14,7 @@ class Handler(BaseHTTPRequestHandler):
             response = {"items": [{"name": "QA 测试米饭", "estimated_grams": 100,
                 "kcal": 116, "carb_g": 25.9, "protein_g": 2.6, "fat_g": .3,
                 "confidence": .85, "assumptions": ["仅供迁移测试的固定返回"]}],
-                "uncertainties": ["Mock Agent，不代表真实图像识别结果"]}
+                "warnings": ["Mock Agent，不代表真实图像识别结果"]}
         elif kind == "food_chat":
             recipes = data["context"]["safe_recipes"]
             response = {"reply": "这是本机迁移测试回复，已读取对话上下文。"}

@@ -39,7 +39,12 @@ class Targets:
     carb_g: float
     protein_g: float
     fat_g: float
-    algorithm_version: str = "mifflin-v1"
+    algorithm_version: str
+    fiber_g: float
+    water_ml: int
+    locked_fields: dict
+    allocation_basis: str
+    automatic_floor_applied: bool
 
 
 def calculate_targets(age: int, height_cm: float, weight_kg: float,
@@ -50,17 +55,50 @@ def calculate_targets(age: int, height_cm: float, weight_kg: float,
     require(formula_sex in ("male", "female"), "请选择计算公式使用的生理性别")
     require(activity_level in ACTIVITY_FACTORS, "无效的活动等级")
     require(goal_type in GOAL_ADJUSTMENTS, "无效的阶段目标")
+    bmr = mifflin_bmr(age, height_cm, weight_kg, formula_sex)
+    return allocate_targets(bmr, ACTIVITY_FACTORS[activity_level], goal_type, {}, 'mifflin-v1')
+
+
+def mifflin_bmr(age: int, height_cm: float, weight_kg: float, formula_sex: str) -> Decimal:
     w, h, a = Decimal(str(weight_kg)), Decimal(str(height_cm)), Decimal(age)
-    bmr = Decimal(10) * w + Decimal("6.25") * h - Decimal(5) * a
-    bmr += Decimal(5) if formula_sex == "male" else Decimal(-161)
-    tdee = bmr * ACTIVITY_FACTORS[activity_level]
-    target = max(Decimal(1200), tdee + GOAL_ADJUSTMENTS[goal_type])
-    carb_ratio, protein_ratio, fat_ratio = MACRO_RATIOS[goal_type]
+    return Decimal(10) * w + Decimal('6.25') * h - Decimal(5) * a + (Decimal(5) if formula_sex == 'male' else Decimal(-161))
+
+
+def allocate_targets(bmr: Decimal, activity_factor: Decimal, goal_type: str, locks: dict, algorithm: str,
+                     *, bmr_is_manual: bool = False, tdee_override: Decimal | None = None,
+                     adjustment_override: Decimal | None = None) -> Targets:
+    """Allocate validated inputs, retaining every explicitly locked value."""
+    tdee = bmr * activity_factor if tdee_override is None else tdee_override
+    adjustment = GOAL_ADJUSTMENTS[goal_type] if adjustment_override is None else adjustment_override
+    automatic_raw = tdee + adjustment
+    automatic = max(Decimal(1200), automatic_raw)
+    nutrients = ('carb_g', 'protein_g', 'fat_g')
+    factors = dict(zip(nutrients, (Decimal(4), Decimal(4), Decimal(9))))
+    locked_energy = sum((Decimal(str(locks[key])) * factors[key] for key in nutrients if key in locks), Decimal(0))
+    remaining = [key for key in nutrients if key not in locks]
+    if 'kcal' in locks:
+        target = Decimal(str(locks['kcal']))
+        basis = 'locked_kcal'
+    elif not remaining:
+        target = locked_energy
+        basis = 'locked_macros'
+    else:
+        target = max(automatic, locked_energy)
+        basis = 'locked_macros_minimum' if locked_energy > automatic else 'automatic'
+    ratios = dict(zip(nutrients, MACRO_RATIOS[goal_type]))
+    values = {key: float(locks[key]) for key in nutrients if key in locks}
+    if remaining:
+        ratio_sum = sum((ratios[key] for key in remaining), Decimal(0))
+        for key in remaining:
+            values[key] = rounded((target - locked_energy) * ratios[key] / ratio_sum / factors[key], '0.1')
     return Targets(
-        bmr_kcal=rounded(bmr), tdee_kcal=rounded(tdee), target_kcal=rounded(target),
-        carb_g=rounded(target * carb_ratio / Decimal(4), "0.1"),
-        protein_g=rounded(target * protein_ratio / Decimal(4), "0.1"),
-        fat_g=rounded(target * fat_ratio / Decimal(9), "0.1"),
+        bmr_kcal=float(bmr) if bmr_is_manual else rounded(bmr), tdee_kcal=rounded(tdee),
+        target_kcal=float(target) if basis != 'automatic' else rounded(target),
+        carb_g=values['carb_g'], protein_g=values['protein_g'], fat_g=values['fat_g'],
+        algorithm_version=algorithm + ('+locks-v1' if locks else ''),
+        fiber_g=float(locks['fiber_g']) if 'fiber_g' in locks else 25.0,
+        water_ml=int(locks['water_ml']) if 'water_ml' in locks else 2400,
+        locked_fields=dict(locks), allocation_basis=basis, automatic_floor_applied=automatic_raw < 1200,
     )
 
 
