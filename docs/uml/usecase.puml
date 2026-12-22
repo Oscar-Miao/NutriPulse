@@ -1,0 +1,47 @@
+@startuml
+' NutriPulse 用例图（草稿，对应报告第 4、5 章）
+left to right direction
+skinparam packageStyle rectangle
+
+actor "用户" as User
+actor "管理员" as Admin
+actor "Agent（系统内）" as Agent
+
+rectangle "NutriPulse" {
+  usecase "管理身体档案与阶段目标" as UC1
+  usecase "记录饮食 / 饮水" as UC2
+  usecase "拍照识餐并复核" as UC3
+  usecase "记录训练 / 跟练官方计划" as UC4
+  usecase "生成餐单推荐" as UC5
+  usecase "AI 饮食顾问对话" as UC6
+  usecase "查看今日决策卡" as UC7
+  usecase "查看统计与导出 PDF" as UC8
+  usecase "管理隐私与清空数据" as UC9
+  usecase "生成配对码 / 备份" as UC10
+
+  usecase "感知：读账本、画像与训练" as S1
+  usecase "决策：规则 / Agent 选卡" as S2
+  usecase "执行：改计划（写库）" as S3
+  usecase "回读验证" as S4
+}
+
+User --> UC1
+User --> UC2
+User --> UC3
+User --> UC4
+User --> UC5
+User --> UC6
+User --> UC7
+User --> UC8
+User --> UC9
+Admin --> UC10
+
+UC7 ..> S1 : <<include>>
+UC7 ..> S2 : <<include>>
+UC7 ..> S3 : <<include>>
+UC7 ..> S4 : <<include>>
+UC5 ..> S2
+UC3 --> Agent
+UC6 --> Agent
+Agent --> S2
+@enduml

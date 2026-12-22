@@ -1,0 +1,61 @@
+@startuml
+' 今日决策卡闭环（已实现，对应 app/application/agent/decision_card.py）
+autonumber
+actor "用户" as User
+participant "Flutter App" as App
+participant "HTTP API\n(http.py)" as API
+participant "DecisionCardService" as Svc
+database "SQLite" as DB
+participant "规则 R1/R2/R3" as Rule
+participant "NutritionService" as Nut
+
+App -> API : GET /decision-cards/today?trigger=page_open
+API -> Svc : today_card(trigger)
+Svc -> DB : 查当天 PENDING 卡片
+alt 已有待处理卡
+  Svc --> API : 返回该卡
+else 无待处理卡
+  Svc -> Svc : 校验适用范围 / 读 day_summary、list_meals
+  Svc -> DB : 查当天已出卡数（≥ MAX_CARDS_PER_DAY 则返回 null）
+  Svc -> Svc : 构造 DecisionContext\n预算 / 蛋白 / 计划餐 / 近7天重复 / 安全候选
+  loop R1 -> R2 -> R3（取第一条未展示过的命中）
+    Svc -> Rule : evaluate(ctx)
+    Rule --> Svc : card 或 None
+  end
+  Svc -> DB : INSERT decision_cards(status=PENDING)
+  Svc --> API : card
+end
+API --> App : 200 {data: card | null}
+App -> User : 渲染卡片（标题 / 理由 / 证据 / 采纳 / 换一个 / 不用了）
+
+User -> App : 点「采纳」（换一个后携带 recipe_id）
+App -> API : POST /decision-cards/{id}/accept
+API -> Svc : accept(card_id, body)
+Svc -> DB : 读卡
+alt 已 ACCEPTED
+  Svc --> API : 幂等返回该卡
+else 非 PENDING
+  Svc --> API : 409 CARD_CLOSED
+else PENDING
+  Svc -> Svc : 复核适用范围与饮食限制
+  alt action = remove_planned
+    Svc -> Nut : delete_meal(meal_id, version)
+  else action = plan_meal
+    Svc -> Svc : 复核 recipe_id ∈ 本卡候选 且仍在安全候选池
+    opt 有 replace_meal_id
+      Svc -> Nut : delete_meal(旧计划餐)
+    end
+    Svc -> Nut : create_meal(PLANNED, source_type=decision_card)
+  end
+  Svc -> Svc : 回读 day_summary（剩余预算 / 蛋白 / 计划餐数）
+  Svc -> DB : UPDATE status=ACCEPTED, applied_ref, decided_at
+  Svc --> API : card + verification
+end
+API --> App : 200
+App -> User : “已采纳，计划已更新” + 刷新页面
+
+note over Svc, DB
+  计划餐被提前删除/改动时：卡片置 EXPIRED 并返回 409 CARD_STALE，
+  由客户端刷新后重新评估，不会对过期建议执行动作。
+end note
+@enduml
