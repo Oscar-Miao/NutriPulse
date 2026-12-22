@@ -30,6 +30,7 @@ from app.infrastructure.agent import chat_memory
 from app.infrastructure.agent.sharing import POLICY_LOCK
 from app.application.recommendation import service as recommendation
 from app.application.recommendation import chat as food_chat
+from app.application.agent.decision_card import DecisionCardService
 from app.infrastructure.db.database import connect, migrate, transaction
 from app.infrastructure.db.seed import seed
 from app.infrastructure.content.feed import refresh_feed, public_articles
@@ -44,6 +45,8 @@ from app.shared.util import new_id, today
 
 
 MAX_BODY = 5 * 1024 * 1024
+# 应用服务（构造注入仓储/规则/餐食门面），路由只调对象方法。
+decision_cards = DecisionCardService()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -404,6 +407,14 @@ class Handler(BaseHTTPRequestHandler):
                     "active_plan": fitness.active_plan(day)}, 200
         if method == "POST" and path == "/recommendations/meals":
             return recommendation.recommend(body), 201
+        if method == "GET" and path == "/decision-cards/today":
+            return decision_cards.today_card(query.get("trigger", "page_open"), query.get("date")), 200
+        match = re.fullmatch(r"/decision-cards/([0-9a-f]{32})/accept", path)
+        if match and method == "POST":
+            return decision_cards.accept(match[1], body), 200
+        match = re.fullmatch(r"/decision-cards/([0-9a-f]{32})/dismiss", path)
+        if match and method == "POST":
+            return decision_cards.dismiss(match[1]), 200
         match = re.fullmatch(r'/recommendations/([0-9a-f]{32})', path)
         if match and method == 'GET':
             return recommendation.get_recommendations(match[1]), 200

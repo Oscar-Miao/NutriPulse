@@ -9,6 +9,7 @@ import '../../ui/snapshot_data.dart';
 import 'meal_editor.dart';
 import 'scan_page.dart';
 import 'photo_draft_panel.dart';
+import 'decision_card_panel.dart';
 
 class DietPage extends StatefulWidget {
   const DietPage({super.key});
@@ -98,6 +99,7 @@ class _DietPageState extends State<DietPage> {
             ),
             const PendingBanner('meal'),
             const PendingBanner('water'),
+            DecisionCardPanel(date: day),
             Panel(
               child: Column(
                 children: [
@@ -202,7 +204,8 @@ class _DietPageState extends State<DietPage> {
                       '${summary['incomplete_macro_items']} 项食物的宏量未完整填写，占比仅统计已知值',
                       color: P.red,
                     ),
-                  if (!hasTarget) note('完善个人身体档案并选择阶段目标，生成每日预算。'),
+                  if (!hasTarget)
+                    note('该日期暂无营养目标：请完善个人身体档案并选择阶段目标，或确认所选日期在阶段目标有效期内。'),
                 ],
               ),
             ),
