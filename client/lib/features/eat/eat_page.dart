@@ -520,7 +520,11 @@ class WheelPainter extends CustomPainter {
       );
       canvas.save();
       canvas.translate(center.dx, center.dy);
-      canvas.rotate(start + sweep / 2);
+      final mid = start + sweep / 2;
+      canvas.rotate(mid);
+      // 下半圈的扇区文字会倒置，额外旋转 180° 并从外缘向内绘制。
+      final upsideDown = mid > pi / 2 && mid < 3 * pi / 2;
+      if (upsideDown) canvas.rotate(pi);
       final text = TextPainter(
         text: TextSpan(
           text: (items[i]['title'] ?? items[i]['name'] ?? items[i]['recipe_id'])
@@ -531,7 +535,12 @@ class WheelPainter extends CustomPainter {
         ellipsis: '…',
         textDirection: TextDirection.ltr,
       )..layout(maxWidth: radius - 16);
-      text.paint(canvas, Offset(14, -text.height / 2));
+      text.paint(
+        canvas,
+        upsideDown
+            ? Offset(-(radius - 16), -text.height / 2)
+            : Offset(14, -text.height / 2),
+      );
       canvas.restore();
     }
     canvas.drawCircle(center, 20, Paint()..color = Colors.white);
