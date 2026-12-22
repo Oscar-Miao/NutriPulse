@@ -4,16 +4,20 @@ import base64
 import binascii
 import hashlib
 import json
-import logging
+from contextlib import nullcontext
 import re
 import time
 from datetime import datetime, timezone
 
 from app.application.nutrition.service import _insert_meal, _validated_items, get_meal
 from app.infrastructure.agent.gateway import invoke
+from app.infrastructure.agent.operation import AgentOperation
+from app.application.profile.data_policy import get_settings
+from app.infrastructure.agent.sharing import POLICY_LOCK, check_policy_version
 from app.infrastructure.db.database import connect, row_dict, transaction
 from app.infrastructure.files.image_upload import clean_upload_image
 from app.shared.errors import ApiError, require
+from app.shared.observability import log_failure
 from app.shared.util import USER_ID, as_json, new_id, number, today, utc_now, valid_date
 
 
@@ -29,7 +33,7 @@ def _agent_notes(value, field: str) -> list[str]:
     return [note.strip() for note in value]
 
 
-def create_scan(data: dict, idempotency_key: str | None = None) -> dict:
+def create_scan(data: dict, idempotency_key: str | None = None, *, operation: AgentOperation | None = None) -> dict:
     encoded = data.get("image_base64")
     mime = data.get("mime_type", "image/jpeg")
     require(isinstance(encoded, str) and mime in ("image/jpeg", "image/png", "image/webp"), "请上传 JPEG、PNG 或 WebP 图片")
@@ -44,9 +48,13 @@ def create_scan(data: dict, idempotency_key: str | None = None) -> dict:
                 re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", idempotency_key) is not None,
                 "识餐重试键无效")
     input_hash = hashlib.sha256(mime.encode("ascii") + b"\0" + image).hexdigest()
+    policy_version = get_settings()['version']
     ident = new_id()
     attempt_id = new_id()
-    with transaction() as db:
+    with POLICY_LOCK, operation.lock if operation else nullcontext(), transaction() as db:
+        check_policy_version(db, policy_version)
+        if operation:
+            operation.check_active(db)
         old = db.execute("SELECT * FROM food_scan_jobs WHERE user_id=? AND idempotency_key=?",
                          (USER_ID, idempotency_key)).fetchone() if idempotency_key else None
         if old:
@@ -54,10 +62,14 @@ def create_scan(data: dict, idempotency_key: str | None = None) -> dict:
                 raise ApiError("VERSION_CONFLICT", "同一识餐重试键不能用于不同照片", 409)
             ident = old["id"]
             if old["status"] in ("REVIEW_REQUIRED", "CONFIRMED"):
+                if operation:
+                    operation.complete(db, _scan_response(old))
                 return _scan_response(old)
             if old["status"] == "PROCESSING" and old["processing_started_at"]:
                 started = datetime.fromisoformat(old["processing_started_at"])
                 if (datetime.now(timezone.utc) - started).total_seconds() < 120:
+                    if operation:
+                        operation.complete(db, _scan_response(old))
                     return _scan_response(old)
             # A failed attempt can be retried. A process killed mid-call is
             # reclaimed after 120 s; its late result cannot overwrite this attempt.
@@ -67,12 +79,16 @@ def create_scan(data: dict, idempotency_key: str | None = None) -> dict:
             db.execute("""INSERT INTO food_scan_jobs(id,user_id,status,idempotency_key,input_hash,
                 attempt_id,processing_started_at) VALUES (?,?,'PROCESSING',?,?,?,?)""",
                 (ident, USER_ID, idempotency_key, input_hash, attempt_id, utc_now()))
+        if operation:
+            operation.attach_scan(db, ident, attempt_id)
     started = time.monotonic()
+    failure = None
     try:
         output = invoke("food_vision", {"image_base64": base64.b64encode(clean_image).decode("ascii"),
                                         "mime_type": "image/jpeg",
                                         "meal_type_hint": data.get("meal_type_hint"),
-                                        "instruction": "识别食物，返回 items 数组；每项必须有 name, estimated_grams, kcal, carb_g, protein_g, fat_g, confidence。估算需标注不确定性。"})
+                                        "instruction": "识别食物，返回 items 数组；每项必须有 name, estimated_grams, kcal, carb_g, protein_g, fat_g, confidence。估算需标注不确定性。"},
+                        operation=operation)
         items = output.get("items")
         require(isinstance(items, list) and 1 <= len(items) <= 20, "Agent 没有返回有效食物清单", "AGENT_INVALID_RESPONSE")
         checked = []
@@ -98,24 +114,35 @@ def create_scan(data: dict, idempotency_key: str | None = None) -> dict:
         result = {"items": checked, "warnings": warnings}
         status, error_code = "REVIEW_REQUIRED", None
     except ApiError as error:
+        failure = error
         result, status, error_code = None, "FAILED", error.code
-    except Exception:
-        logging.exception("food vision invocation failed")
+    except Exception as error:
+        failure = error
+        log_failure('Food vision invocation failed', error)
         result, status, error_code = None, "FAILED", "AGENT_UNAVAILABLE"
-    with transaction() as db:
+    with POLICY_LOCK, operation.lock if operation else nullcontext(), transaction() as db:
+        check_policy_version(db, policy_version)
+        if operation:
+            operation.check_active(db)
+        if db.execute('SELECT 1 FROM food_scan_jobs WHERE id=?', (ident,)).fetchone() is None:
+            raise ApiError('CANCELLED', '识餐任务已清除', 409)
         updated = db.execute("""UPDATE food_scan_jobs SET status=?,result_json=?,error_code=?,model_version=?
-            WHERE id=? AND attempt_id=?""",
+            WHERE id=? AND attempt_id=? AND status='PROCESSING'""",
             (status, as_json(result) if result else None, error_code, "remote-v1", ident, attempt_id)).rowcount
         db.execute("""INSERT INTO agent_runs(id,user_id,agent_type,provider,model,prompt_version,input_hash,
             output_json,status,latency_ms,error_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (new_id(), USER_ID, "food_vision", "configured_gateway", "remote", "food_vision.v1",
              hashlib.sha256(clean_image).hexdigest(), as_json(result) if result else None,
              status if updated else "SUPERSEDED", int((time.monotonic() - started) * 1000), error_code))
+        if operation and (not updated or status != 'FAILED'):
+            current = db.execute('SELECT * FROM food_scan_jobs WHERE id=?', (ident,)).fetchone()
+            operation.complete(db, _scan_response(current))
     if not updated:
         current = get_scan(ident)
         return {"id": current["id"], "status": current["status"], "result": current["result"]}
     if status == "FAILED":
-        raise ApiError(error_code or "AGENT_UNAVAILABLE", "识别未完成，请重试或手工记录", 503)
+        raise ApiError(error_code or "AGENT_UNAVAILABLE", "识别未完成，请重试或手工记录",
+                       504 if error_code == 'AGENT_TIMEOUT' else 503) from failure
     return {"id": ident, "status": status, "result": result}
 
 
@@ -152,7 +179,10 @@ def confirm_scan(scan_id: str, data: dict) -> dict:
     items = _validated_items(raw_items)
     ident = new_id()
     with transaction() as db:
-        state = db.execute("SELECT status FROM food_scan_jobs WHERE id=?", (scan_id,)).fetchone()[0]
+        current = db.execute("SELECT status FROM food_scan_jobs WHERE id=?", (scan_id,)).fetchone()
+        if current is None:
+            raise ApiError('NOT_FOUND', '识餐任务已清除', 404)
+        state = current['status']
         if state == "CONFIRMED":
             existing = db.execute("SELECT id FROM meals WHERE source_type='food_scan' AND source_ref_id=?",
                                   (scan_id,)).fetchone()
@@ -160,6 +190,7 @@ def confirm_scan(scan_id: str, data: dict) -> dict:
                 raise ApiError("VERSION_CONFLICT", "识餐任务已确认但餐食缺失，请检查数据", 409)
             ident = existing["id"]
         else:
+            require(state == 'REVIEW_REQUIRED', '识餐任务尚未可确认')
             _insert_meal(db, ident, day, meal_type, "CONSUMED", items,
                          "food_scan", scan_id, f"food-scan-{scan_id}")
             db.execute("UPDATE food_scan_jobs SET status='CONFIRMED' WHERE id=?", (scan_id,))

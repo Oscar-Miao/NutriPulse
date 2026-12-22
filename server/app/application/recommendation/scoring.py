@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+from app.domain.dietary import CUISINES, SPICE_LEVELS, SCENARIOS
 
 
 DEFAULT_WEIGHTS = {
@@ -35,7 +36,7 @@ def scoring_config() -> tuple[dict[str, float], str]:
         except (TypeError, ValueError):
             logging.warning("invalid recommendation weights; using defaults")
     digest = hashlib.sha256(json.dumps(weights, sort_keys=True).encode()).hexdigest()[:8]
-    return weights, f"recommend-v3-weighted-{digest}"
+    return weights, f"recommend-v4-preferences-{digest}"
 
 
 def _clamp(value: float) -> float:
@@ -45,8 +46,10 @@ def _clamp(value: float) -> float:
 def score_candidate(*, nutrition: dict, desired_kcal: float, macro_gaps: dict,
                     meal_fraction: float, goal_type: str | None, ingredients: list[dict],
                     recipe_flavors: set[str], preferred_flavors: set[str],
+                    flavor_weights: dict, recipe_cuisine: str | None, recipe_spice: str | None,
+                    recipe_scenario: str, requested_scenario: str,
                     preferences: list[dict], recent_count: int,
-                    feedback_type: str | None, weights: dict[str, float]) -> tuple[float, dict]:
+                    feedback_type: str | None, weights: dict[str, float]) -> tuple[float, dict, list[dict]]:
     macro_matches = []
     for key in ("carb_g", "protein_g", "fat_g"):
         wanted = max(0.0, float(macro_gaps[key]) * meal_fraction)
@@ -57,16 +60,41 @@ def score_candidate(*, nutrition: dict, desired_kcal: float, macro_gaps: dict,
                      max(desired_kcal, 1.0) * 100)
 
     preference = 50.0
+    evidence = []
     ingredient_terms = {str(part["food_id"]).lower() for part in ingredients} | {
         str(part["name"]).lower() for part in ingredients}
     for item in preferences:
         category = item.get("category")
-        if category not in ("like_food", "dislike_food"):
-            continue
-        if str(item.get("value_code", "")).lower() in ingredient_terms:
-            preference += (25 if category == "like_food" else -25) * abs(float(item["weight"]))
-    if preferred_flavors and preferred_flavors & recipe_flavors:
-        preference += 20
+        code, weight = item['value_code'], float(item['weight'])
+        feature = {'cuisine': recipe_cuisine, 'spice': recipe_spice, 'scenario': recipe_scenario}.get(category)
+        if category in ('like_food', 'dislike_food'):
+            matched = code.lower() in ingredient_terms
+            change = (25 if category == 'like_food' else -25) * abs(weight) if matched else 0.0
+            label = code
+        elif category in ('cuisine', 'spice', 'scenario'):
+            matched = code == feature if feature is not None else None
+            change = 25 * weight if matched and category != 'scenario' else 0.0
+            label = {'cuisine': CUISINES, 'spice': SPICE_LEVELS, 'scenario': SCENARIOS}[category].get(code, code)
+        else:
+            matched, change, label = None, 0.0, code
+        preference += change
+        evidence.append({'category': category, 'value_code': code, 'label': label, 'weight': weight,
+                         'matched': matched, 'contribution': round(change, 4), 'component': 'preference'})
+    flavor_total = max(1.0, sum(abs(float(value)) for value in flavor_weights.values()))
+    for flavor in sorted(preferred_flavors):
+        matched = flavor in recipe_flavors if recipe_flavors else None
+        change = 20 * float(flavor_weights[flavor]) / flavor_total if matched else 0.0
+        preference += change
+        evidence.append({'category': 'flavor', 'value_code': flavor, 'label': flavor, 'weight': flavor_weights[flavor],
+                         'matched': matched, 'contribution': round(change, 4), 'component': 'preference'})
+    scenario = 100.0
+    if requested_scenario == 'any':
+        scenario = 50.0
+        for item, detail in zip(preferences, evidence):
+            if item['category'] == 'scenario' and detail['matched']:
+                change = 50 * float(item['weight'])
+                scenario += change
+                detail.update({'contribution': round(change, 4), 'component': 'scenario'})
 
     protein_need = max(0.0, float(macro_gaps["protein_g"]) * meal_fraction)
     protein_fit = _clamp(float(nutrition["protein_g"]) / protein_need * 100) if protein_need else 70.0
@@ -87,10 +115,10 @@ def score_candidate(*, nutrition: dict, desired_kcal: float, macro_gaps: dict,
     components = {
         "macro": round(macro, 1), "calorie": round(calorie, 1),
         "preference": round(_clamp(preference), 1), "stage": round(_clamp(stage), 1),
-        "scenario": 100.0,  # Mismatched scenarios were already hard-filtered.
+        "scenario": round(_clamp(scenario), 1),
         "diversity": round(_clamp(100 - 30 * recent_count), 1),
         "feedback": {None: 100.0, "DISLIKE": 0.0, "REPEATED": 20.0,
                      "UNSUITABLE": 0.0}.get(feedback_type, 100.0),
     }
     total = round(sum(weights[key] * components[key] for key in DEFAULT_WEIGHTS), 1)
-    return total, components
+    return total, components, evidence

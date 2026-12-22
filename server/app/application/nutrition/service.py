@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
+
 from app.infrastructure.db.database import connect, row_dict, transaction
 from app.shared.errors import ApiError, require
+from app.shared.resource_version import expected_version, resource_version
 from app.shared.util import USER_ID, as_json, new_id, number, today, utc_now, valid_date
 
 
@@ -118,35 +122,68 @@ def create_meal(data: dict, idempotency_key: str | None = None) -> dict:
 
 def get_meal(meal_id: str) -> dict:
     with connect() as db:
+        db.execute('BEGIN')
         meal = row_dict(db.execute("SELECT * FROM meals WHERE id=? AND user_id=? AND deleted_at IS NULL",
                                    (meal_id, USER_ID)).fetchone())
         if not meal:
             raise ApiError("NOT_FOUND", "餐食不存在", 404)
         meal["items"] = [dict(r) for r in db.execute("SELECT * FROM meal_items WHERE meal_id=? ORDER BY rowid", (meal_id,))]
+        meal['version'] = resource_version(db, meal.pop('revision'))
     return meal
 
 
 def list_meals(day: str) -> list[dict]:
     valid_date(day)
     with connect() as db:
-        ids = [r[0] for r in db.execute("""SELECT id FROM meals WHERE user_id=? AND local_date=?
+        db.execute('BEGIN')
+        meals = [dict(row) for row in db.execute("""SELECT * FROM meals WHERE user_id=? AND local_date=?
             AND deleted_at IS NULL AND status!='ARCHIVED' ORDER BY created_at DESC""", (USER_ID, day))]
-    return [get_meal(ident) for ident in ids]
+        for meal in meals:
+            meal['items'] = [dict(row) for row in db.execute('SELECT * FROM meal_items WHERE meal_id=? ORDER BY rowid',
+                                                          (meal['id'],))]
+            meal['version'] = resource_version(db, meal.pop('revision'))
+    return meals
 
 
-def update_meal(meal_id: str, data: dict) -> dict:
-    original = get_meal(meal_id)
-    status = data.get("status", original["status"])
+def _meal_digest(db, meal_id: str) -> str:
+    snapshot = {'meal': dict(db.execute('SELECT * FROM meals WHERE id=?', (meal_id,)).fetchone()),
+                'items': [dict(row) for row in db.execute('SELECT * FROM meal_items WHERE meal_id=? ORDER BY rowid', (meal_id,))]}
+    return hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _audit_meal(db, meal_id: str, action: str, before_hash: str, request_id: str | None) -> None:
+    db.execute('''INSERT INTO audit_logs(id,user_id,action,entity_type,entity_id,before_hash,after_hash,request_id,created_at)
+        VALUES (?,?,?,'meal',?,?,?,?,?)''',
+        (new_id(), USER_ID, action, meal_id, before_hash, _meal_digest(db, meal_id), request_id, utc_now()))
+
+
+def update_meal(meal_id: str, data: dict, *, request_id: str | None = None) -> dict:
+    version = expected_version(data)
+    if 'status' in data:
+        require(isinstance(data['status'], str) and data['status'] in ('DRAFT', 'PLANNED', 'CONSUMED', 'ARCHIVED'),
+                '餐食状态无效')
+    if 'meal_type' in data:
+        require(isinstance(data['meal_type'], str) and data['meal_type'] in MEAL_TYPES, '餐别无效')
+    if 'note' in data:
+        require(data['note'] is None or isinstance(data['note'], str), '备注须为文本或空值')
     allowed = {"PLANNED": {"PLANNED", "CONSUMED", "ARCHIVED"},
                "CONSUMED": {"CONSUMED", "ARCHIVED"},
                "DRAFT": {"DRAFT", "PLANNED", "CONSUMED", "ARCHIVED"}}
-    require(status in allowed.get(original["status"], set()), "餐食状态迁移无效")
-    meal_type = data.get("meal_type", original["meal_type"])
-    require(meal_type in MEAL_TYPES, "餐别无效")
     items = _validated_items(data["items"]) if "items" in data else None
     with transaction() as db:
+        original = db.execute('SELECT * FROM meals WHERE id=? AND user_id=?', (meal_id, USER_ID)).fetchone()
+        if original is None:
+            raise ApiError('NOT_FOUND', '餐食不存在', 404)
+        if resource_version(db, original['revision']) != version:
+            raise ApiError('VERSION_CONFLICT', '餐食已在其他位置修改或删除，请读取最新记录后再编辑', 409)
+        if original['deleted_at'] is not None:
+            raise ApiError('NOT_FOUND', '餐食已删除', 404)
+        status = data.get('status', original['status'])
+        require(status in allowed.get(original['status'], set()), '餐食状态迁移无效')
+        before_hash = _meal_digest(db, meal_id)
+        meal_type = data.get('meal_type', original['meal_type'])
         db.execute("""UPDATE meals SET meal_type=?, status=?, consumed_at=CASE WHEN ?='CONSUMED'
-            AND consumed_at IS NULL THEN ? ELSE consumed_at END, note=?, updated_at=? WHERE id=?""",
+            AND consumed_at IS NULL THEN ? ELSE consumed_at END, note=?, updated_at=?, revision=revision+1 WHERE id=?""",
             (meal_type, status, status, utc_now(), data.get("note", original["note"]), utc_now(), meal_id))
         if items is not None:
             db.execute("DELETE FROM meal_items WHERE meal_id=?", (meal_id,))
@@ -159,45 +196,59 @@ def update_meal(meal_id: str, data: dict) -> dict:
                      item["fat_g"], item["fiber_g"], item["nutrient_known_mask"], item["confidence"], item["user_edited"]))
         db.execute("INSERT INTO outbox_events(id,event_type,aggregate_id,payload_json) VALUES (?,?,?,?)",
                    (new_id(), "MealStatusChanged", meal_id, as_json({"local_date": original["local_date"], "status": status})))
+        _audit_meal(db, meal_id, 'meal.updated', before_hash, request_id)
     return get_meal(meal_id)
 
 
-def delete_meal(meal_id: str) -> dict:
+def delete_meal(meal_id: str, data: dict, *, request_id: str | None = None) -> dict:
+    version = expected_version(data)
     with transaction() as db:
-        original = db.execute("SELECT local_date,status,deleted_at FROM meals WHERE id=? AND user_id=?",
+        original = db.execute("SELECT local_date,status,deleted_at,revision FROM meals WHERE id=? AND user_id=?",
                               (meal_id, USER_ID)).fetchone()
         if original is None:
             raise ApiError("NOT_FOUND", "餐食不存在", 404)
         if original["deleted_at"] is not None:
-            return {"id": meal_id, "deleted": True}
-        db.execute("UPDATE meals SET status_before_delete=?,status='ARCHIVED', deleted_at=?, updated_at=? WHERE id=?",
+            return {"id": meal_id, "deleted": True, 'version': resource_version(db, original['revision'])}
+        if resource_version(db, original['revision']) != version:
+            raise ApiError('VERSION_CONFLICT', '餐食已变化，请读取最新记录后再决定是否删除', 409)
+        before_hash = _meal_digest(db, meal_id)
+        db.execute("UPDATE meals SET status_before_delete=?,status='ARCHIVED', deleted_at=?, updated_at=?, revision=revision+1 WHERE id=?",
             (original["status"], utc_now(), utc_now(), meal_id))
         db.execute("INSERT INTO outbox_events(id,event_type,aggregate_id,payload_json) VALUES (?,?,?,?)",
                    (new_id(), "MealStatusChanged", meal_id, as_json({"local_date": original["local_date"], "status": "ARCHIVED"})))
-    return {"id": meal_id, "deleted": True}
+        _audit_meal(db, meal_id, 'meal.deleted', before_hash, request_id)
+        result = {"id": meal_id, "deleted": True, 'version': resource_version(db, original['revision'] + 1)}
+    return result
 
 
-def restore_meal(meal_id: str) -> dict:
+def restore_meal(meal_id: str, data: dict, *, request_id: str | None = None) -> dict:
+    version = expected_version(data)
     with transaction() as db:
         row = db.execute("SELECT * FROM meals WHERE id=? AND user_id=? AND deleted_at IS NOT NULL",
                          (meal_id, USER_ID)).fetchone()
         if not row:
             raise ApiError("NOT_FOUND", "没有可撤销的删除记录", 404)
+        if resource_version(db, row['revision']) != version:
+            raise ApiError('VERSION_CONFLICT', '删除记录已变化，请重新读取后再操作', 409)
         from datetime import datetime, timezone
         deleted_at = datetime.fromisoformat(row["deleted_at"])
         require((datetime.now(timezone.utc) - deleted_at).total_seconds() <= 5,
                 "撤销窗口已过期", "UNDO_EXPIRED")
+        before_hash = _meal_digest(db, meal_id)
         status = row["status_before_delete"] or "CONSUMED"
-        db.execute("""UPDATE meals SET status=?,deleted_at=NULL,status_before_delete=NULL,updated_at=?
+        db.execute("""UPDATE meals SET status=?,deleted_at=NULL,status_before_delete=NULL,updated_at=?,revision=revision+1
             WHERE id=?""", (status, utc_now(), meal_id))
         db.execute("INSERT INTO outbox_events(id,event_type,aggregate_id,payload_json) VALUES (?,?,?,?)",
                    (new_id(), "MealRestored", meal_id, as_json({"local_date": row["local_date"], "status": status})))
+        _audit_meal(db, meal_id, 'meal.restored', before_hash, request_id)
     return get_meal(meal_id)
 
 
 def add_water(data: dict, idempotency_key: str | None = None) -> dict:
     day = valid_date(data.get("local_date") or today())
-    amount = int(number(data.get("amount_ml"), "饮水量", 1, 5000))
+    value = number(data.get('amount_ml'), '饮水量', 1, 5000)
+    require(type(data.get('amount_ml')) is not bool and value.is_integer(), '饮水量须为整数毫升')
+    amount = int(value)
     with transaction() as db:
         if idempotency_key:
             old = db.execute("SELECT id,local_date,amount_ml FROM water_logs WHERE idempotency_key=?", (idempotency_key,)).fetchone()
@@ -206,15 +257,22 @@ def add_water(data: dict, idempotency_key: str | None = None) -> dict:
         ident = new_id()
         db.execute("""INSERT INTO water_logs(id,user_id,occurred_at,local_date,amount_ml,idempotency_key)
             VALUES (?,?,?,?,?,?)""", (ident, USER_ID, utc_now(), day, amount, idempotency_key))
+        db.execute('INSERT INTO outbox_events(id,event_type,aggregate_id,payload_json) VALUES (?,?,?,?)',
+                   (new_id(), 'WaterLogged', ident, as_json({'local_date': day})))
     return {"id": ident, "local_date": day, "amount_ml": amount}
 
 
 def set_water_total(day: str, data: dict) -> dict:
     day = valid_date(day)
-    desired = int(number(data.get("total_ml"), "当日饮水总量", 0, 10000))
+    version = expected_version(data)
+    value = number(data.get('total_ml'), '当日饮水总量', 0, 10000)
+    require(type(data.get('total_ml')) is not bool and value.is_integer(), '饮水总量须为整数毫升')
+    desired = int(value)
     with transaction() as db:
-        current = int(db.execute("SELECT COALESCE(SUM(amount_ml),0) FROM water_logs WHERE user_id=? AND local_date=?",
-                                 (USER_ID, day)).fetchone()[0])
+        snapshot = _water_day(db, day)
+        if snapshot['version'] != version:
+            raise ApiError('VERSION_CONFLICT', '当日饮水已在其他位置变化，请读取最新总量后再修正', 409)
+        current = snapshot['total_ml']
         difference = desired - current
         while difference > 0:
             portion = min(5000, difference)
@@ -237,4 +295,20 @@ def set_water_total(day: str, data: dict) -> dict:
                 remove -= deducted
         db.execute("INSERT INTO outbox_events(id,event_type,aggregate_id,payload_json) VALUES (?,?,?,?)",
                    (new_id(), "WaterAdjusted", day, as_json({"previous_ml": current, "total_ml": desired})))
-    return {"local_date": day, "total_ml": desired}
+        result = _water_day(db, day)
+    return result
+
+
+def _water_day(db, day: str) -> dict:
+    row = db.execute('''SELECT
+        COALESCE((SELECT SUM(amount_ml) FROM water_logs WHERE user_id=? AND local_date=?),0) AS total_ml,
+        COALESCE((SELECT revision FROM water_day_versions WHERE user_id=? AND local_date=?),0) AS revision''',
+                     (USER_ID, day, USER_ID, day)).fetchone()
+    return {'local_date': day, 'total_ml': int(row['total_ml']), 'version': resource_version(db, row['revision'])}
+
+
+def get_water_day(day: str) -> dict:
+    day = valid_date(day)
+    with connect() as db:
+        db.execute('BEGIN')
+        return _water_day(db, day)

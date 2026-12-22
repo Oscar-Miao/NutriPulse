@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from app.shared.measurement_time import measurement_time_key
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -28,6 +29,7 @@ def connect() -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=10, factory=ManagedConnection)
     db.row_factory = sqlite3.Row
+    db.create_function('measurement_time_key', 1, measurement_time_key, deterministic=True)
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA busy_timeout=10000")
     db.execute("PRAGMA journal_mode=WAL")

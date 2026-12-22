@@ -8,10 +8,13 @@ from zoneinfo import ZoneInfo
 
 from app.domain.activity import reconcile_activity
 from app.domain.energy import calculate_day
+from app.application.nutrition.service import _water_day
+from app.application.profile.targets import targets_in_range, target_on
 from app.infrastructure.agent.gateway import configured, invoke
 from app.infrastructure.db.database import connect, transaction
 from app.infrastructure.devices.samples import effective_samples
 from app.shared.errors import ApiError, require
+from app.shared.observability import log_failure
 from app.shared.util import USER_ID, as_json, new_id, today, utc_now, valid_date
 
 
@@ -67,9 +70,8 @@ def _activity_by_day(db, start: str, end: str) -> dict[str, dict]:
 def day_summary(day: str | None = None) -> dict:
     day = valid_date(day or today())
     with connect() as db:
-        target = db.execute("""SELECT * FROM nutrition_targets WHERE user_id=? AND effective_from<=?
-            AND (effective_to IS NULL OR effective_to>=?) ORDER BY effective_from DESC, rowid DESC LIMIT 1""",
-            (USER_ID, day, day)).fetchone()
+        db.execute('BEGIN')
+        target = target_on(targets_in_range(db, day, day), day)
         # A day without a target is an onboarding state; values must not be
         # presented as personalized calculations.
         target_data = dict(target) if target else None
@@ -86,8 +88,7 @@ def day_summary(day: str | None = None) -> dict:
             (USER_ID, day)).fetchone()
         training_goal = db.execute("SELECT active_kcal_goal FROM training_profiles WHERE user_id=?",
                                    (USER_ID,)).fetchone()
-        water = db.execute("SELECT COALESCE(SUM(amount_ml),0) FROM water_logs WHERE user_id=? AND local_date=?",
-                           (USER_ID, day)).fetchone()[0]
+        water = _water_day(db, day)
         workouts = db.execute("SELECT COUNT(*) FROM workout_sessions WHERE user_id=? AND local_date=?",
                               (USER_ID, day)).fetchone()[0]
         volume = db.execute("""SELECT COALESCE(SUM(s.volume),0) FROM exercise_sets s JOIN workout_sessions w
@@ -115,7 +116,7 @@ def day_summary(day: str | None = None) -> dict:
                        "protein_g": round(float(intake[2]), 1),
                        "fat_g": round(float(intake[3]), 1)},
             "incomplete_macro_items": int(intake[4]),
-            "water_ml": int(water), "workout_count": int(workouts),
+            "water_ml": water['total_ml'], 'water_version': water['version'], "workout_count": int(workouts),
             "training_volume": round(float(volume), 1),
             "workout_minutes": round(float(workout_breakdown["minutes"]), 1),
             "strength_kcal": round(float(workout_breakdown["strength_kcal"]), 1),
@@ -137,9 +138,7 @@ def day_summary(day: str | None = None) -> dict:
 
 def _calculate_series_day_records(db, start: str, end: str) -> dict[str, dict]:
     """Read each ledger in one range query, then apply the same daily energy rule."""
-    targets = [dict(row) for row in db.execute("""SELECT * FROM nutrition_targets
-        WHERE user_id=? AND effective_from<=? AND (effective_to IS NULL OR effective_to>=?)
-        ORDER BY effective_from DESC,rowid DESC""", (USER_ID, end, start))]
+    targets = targets_in_range(db, start, end)
     intake = {row["local_date"]: row for row in db.execute("""SELECT
         m.local_date,SUM(i.kcal) AS kcal,SUM(i.carb_g) AS carb_g,
         SUM(i.protein_g) AS protein_g,SUM(i.fat_g) AS fat_g,
@@ -163,8 +162,7 @@ def _calculate_series_day_records(db, start: str, end: str) -> dict[str, dict]:
     cursor, final = date.fromisoformat(start), date.fromisoformat(end)
     while cursor <= final:
         day = cursor.isoformat()
-        target = next((row for row in targets if row["effective_from"] <= day
-                       and (row["effective_to"] is None or row["effective_to"] >= day)), None)
+        target = target_on(targets, day)
         eaten = intake.get(day)
         actual = {key: float(eaten[key]) if eaten else 0.0 for key in
                   ("kcal", "carb_g", "protein_g", "fat_g")}
@@ -195,7 +193,7 @@ def _calculate_series_day_records(db, start: str, end: str) -> dict[str, dict]:
     return records
 
 
-_ENERGY_CACHE_VERSION = "energy-v6-nutrient-presence"
+_ENERGY_CACHE_VERSION = "energy-v7-target-eligibility"
 
 
 def _cached_series_rows(db, start: str, end: str) -> dict[str, dict]:
@@ -332,11 +330,7 @@ def habit_summary(start: str, end: str) -> dict:
             FROM water_logs WHERE user_id=? AND local_date BETWEEN ? AND ?
             GROUP BY local_date""", (USER_ID, start, observed_end.isoformat())).fetchall() \
             if observed_days else []
-        target_rows = db.execute("""SELECT effective_from,effective_to,water_ml
-            FROM nutrition_targets WHERE user_id=? AND effective_from<=?
-              AND (effective_to IS NULL OR effective_to>=?)
-            ORDER BY effective_from DESC,rowid DESC""",
-            (USER_ID, observed_end.isoformat(), start)).fetchall() if observed_days else []
+        target_rows = targets_in_range(db, start, observed_end.isoformat()) if observed_days else []
         fiber = db.execute("""SELECT COUNT(*) AS consumed_items,
             COALESCE(SUM(CASE WHEN (i.nutrient_known_mask & 8)=8 THEN 1 ELSE 0 END),0)
                 AS known_items,
@@ -363,8 +357,7 @@ def habit_summary(start: str, end: str) -> dict:
         day = row["local_date"]
         if day > closed_end.isoformat():
             continue
-        target = next((item for item in target_rows if item["effective_from"] <= day and
-                       (item["effective_to"] is None or item["effective_to"] >= day)), None)
+        target = target_on(target_rows, day)
         if target is not None:
             evaluated_water_days += 1
             met_water_days += int(row["amount_ml"] >= target["water_ml"])
@@ -423,19 +416,19 @@ def body_composition_series(start: str, end: str) -> dict:
                                          "training_volume_kg": 0.0}
         cursor += timedelta(days=7)
     with connect() as db:
-        # UTC timestamps close to midnight can fall on the next Shanghai day.
-        # Include the adjacent dates, then filter using the actual local date.
-        measurements = db.execute("""SELECT measured_at,weight_kg,body_fat_pct FROM body_measurements
-            WHERE user_id=? AND substr(measured_at,1,10) BETWEEN ? AND ?
-            ORDER BY measured_at,rowid""", (USER_ID, (start_date - timedelta(days=1)).isoformat(),
-                                     (end_date + timedelta(days=1)).isoformat())).fetchall()
+        zone = ZoneInfo(db.execute('SELECT timezone FROM users WHERE id=?', (USER_ID,)).fetchone()[0])
+        range_start = datetime.combine(start_date, datetime.min.time(), zone).isoformat()
+        range_end = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), zone).isoformat()
+        measurements = db.execute("""SELECT measured_at,weight_kg,body_fat_pct FROM current_body_measurements
+            WHERE user_id=? AND measured_at_key>=measurement_time_key(?) AND measured_at_key<measurement_time_key(?)
+            ORDER BY measured_at_key,sequence""", (USER_ID, range_start, range_end)).fetchall()
         volumes = db.execute("""SELECT w.local_date,SUM(s.volume) AS volume FROM exercise_sets s
             JOIN workout_sessions w ON w.id=s.session_id WHERE w.user_id=? AND w.status='COMPLETED'
             AND w.local_date BETWEEN ? AND ? AND s.completed_at IS NOT NULL
             GROUP BY w.local_date""", (USER_ID, start, end)).fetchall()
     for measurement in measurements:
         timestamp = datetime.fromisoformat(measurement["measured_at"])
-        day = timestamp.astimezone(ZoneInfo("Asia/Shanghai")).date() if timestamp.tzinfo else timestamp.date()
+        day = timestamp.astimezone(zone).date()
         if day < start_date or day > end_date:
             continue
         year, week, _ = day.isocalendar()
@@ -556,8 +549,8 @@ def rule_diagnosis(start: str, end: str, allow_agent: bool = True) -> dict:
                 if type(raw_confidence) in (int, float) and 0 <= raw_confidence <= 1:
                     confidence = round(float(raw_confidence), 2)
                 snapshot["instruction"] = agent_input["instruction"]
-        except ApiError:
-            pass
+        except ApiError as error:
+            log_failure("Nutrition diagnosis agent failed; retaining rules", error)
     add_advice("估算结果仅供记录与复盘，不构成医疗诊断。", [])
     return {"start": start, "end": end, "source": source, "observations": observations,
             "advice": advice, "advice_details": advice_details, "confidence": confidence,
@@ -566,6 +559,9 @@ def rule_diagnosis(start: str, end: str, allow_agent: bool = True) -> dict:
 
 
 def generate_diagnosis(start: str, end: str) -> dict:
+    from app.application.profile.data_policy import get_settings
+    from app.infrastructure.agent.sharing import POLICY_LOCK, check_policy_version
+    policy_version = get_settings()['version']
     result = rule_diagnosis(start, end)
     snapshot = result.pop("_input_snapshot")
     content = {key: value for key, value in result.items() if key != "evidence"}
@@ -575,7 +571,8 @@ def generate_diagnosis(start: str, end: str) -> dict:
     prompt_version = "nutrition_diagnosis.v1" if result["source"] == "agent-v1" else "rule-diagnosis.v1"
     created_at = utc_now()
     report_id = new_id()
-    with transaction() as db:
+    with POLICY_LOCK, transaction() as db:
+        check_policy_version(db, policy_version)
         version = db.execute("""SELECT COALESCE(MAX(version),0)+1 FROM diagnostic_reports
             WHERE user_id=? AND period_start=? AND period_end=?""", (USER_ID, start, end)).fetchone()[0]
         agent_run_id = None

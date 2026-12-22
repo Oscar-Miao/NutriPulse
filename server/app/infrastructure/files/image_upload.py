@@ -15,8 +15,8 @@ OUTPUT_DIMENSION = 1600
 MAX_OUTPUT_BYTES = 3_500_000
 
 
-def clean_upload_image(raw: bytes, mime: str) -> bytes:
-    """Decode a claimed photo and produce metadata-free JPEG for the Agent gateway."""
+def clean_upload_image(raw: bytes, mime: str, *, output_dimension: int = OUTPUT_DIMENSION) -> bytes:
+    """Decode a claimed photo and produce metadata-free JPEG for its application use."""
     if mime not in MIME_FORMATS:
         raise ApiError("VALIDATION_ERROR", "请上传 JPEG、PNG 或 WebP 图片")
     try:
@@ -36,7 +36,7 @@ def clean_upload_image(raw: bytes, mime: str) -> bytes:
                 source.load()
                 oriented = ImageOps.exif_transpose(source)
                 try:
-                    oriented.thumbnail((OUTPUT_DIMENSION, OUTPUT_DIMENSION), Image.Resampling.LANCZOS)
+                    oriented.thumbnail((output_dimension, output_dimension), Image.Resampling.LANCZOS)
                     if oriented.mode in ("RGBA", "LA") or "transparency" in oriented.info:
                         rgba = oriented.convert("RGBA")
                         canvas = Image.new("RGB", rgba.size, "white")

@@ -1,0 +1,54 @@
+@startuml
+' AI 饮食顾问：多智能体编排闭环（目标设计，对应 §2.3 / 报告 16.5）
+autonumber
+actor "用户" as User
+participant "Flutter App" as App
+participant "HTTP API" as API
+participant "AgentOrchestrator" as Orch
+participant "ProfileAgent" as PA
+participant "NutritionistAgent" as NA
+participant "CriticAgent" as CA
+participant "ModelProvider\n(Ollama / 缓存)" as LLM
+participant "ToolRegistry" as Tools
+database "SQLite" as DB
+
+User -> App : 输入“晚上练完，预算 600 千卡，不吃香菜”
+App -> API : POST /agent/chats/{id}/messages
+API -> Orch : run(task)
+Orch -> PA : 解析意图
+PA -> LLM : 结构化抽取（JSON Schema）
+LLM --> PA : {goal, budget, dislikes}
+PA --> Orch : ProfilePatch
+
+Orch -> NA : 生成候选餐单
+NA -> Tools : LedgerTool / RecipeTool
+Tools -> DB : 读账本、候选菜谱池
+DB --> Tools : 剩余预算 + 安全候选
+Tools --> NA : 上下文
+NA -> LLM : 生成方案（只能引用 recipe_id）
+LLM --> NA : {meals:[{recipe_id, grams}], reason}
+NA --> Orch : proposal
+
+loop 最多 3 轮仲裁
+  Orch -> CA : 校验 proposal
+  CA -> Tools : ValidatorTool（热量 / 过敏原 / 宏量 / 重复度）
+  Tools --> CA : violations
+  alt 不通过
+    CA --> Orch : {pass:false, violations, fix_hint}
+    Orch -> NA : 带 fix_hint 重新生成
+  else 通过
+    CA --> Orch : {pass:true}
+  end
+end
+
+alt 3 轮仍未通过 / LLM 超时
+  Orch -> Orch : 降级到规则排序，标记 degraded_reason
+else 通过
+  Orch -> Tools : PlanTool 写入计划餐
+  Tools -> DB : INSERT meals(status=PLANNED)
+  Orch -> Orch : 回读 day_summary 验证预算/过敏原
+end
+Orch --> API : {reply, proposal, trace}
+API --> App : 201
+App -> User : 展示待确认方案卡片
+@enduml

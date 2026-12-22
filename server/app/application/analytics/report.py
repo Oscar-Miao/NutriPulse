@@ -7,11 +7,13 @@ import threading
 from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
+from struct import error as StructError
 from xml.sax.saxutils import escape
 
 from app.application.analytics.service import (body_composition_series, energy_series,
                                                habit_summary, macro_summary, rule_diagnosis)
 from app.shared.errors import ApiError, require
+from app.shared.observability import log_failure
 from app.shared.util import today, utc_now, valid_date
 
 
@@ -66,9 +68,10 @@ def report_snapshot(period: str, end: str) -> dict:
 def _registered_font() -> str:
     try:
         from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.ttfonts import TTFont
+        from reportlab.pdfbase.ttfonts import TTFont, TTFError
     except ImportError as error:
         raise ApiError("PDF_UNAVAILABLE", "PDF 组件未安装，请在服务端安装 requirements.txt", 503) from error
+    last_error = None
     with _font_lock:
         if FONT_NAME in pdfmetrics.getRegisteredFontNames():
             return FONT_NAME
@@ -81,12 +84,15 @@ def _registered_font() -> str:
         for path in candidates:
             if path.is_file():
                 try:
-                    pdfmetrics.registerFont(TTFont(FONT_NAME, str(path)))
-                    return FONT_NAME
-                except Exception:
+                    font = TTFont(FONT_NAME, str(path))
+                except (TTFError, OSError, ValueError, StructError) as error:
+                    last_error = error
+                    log_failure("PDF font could not be loaded", error)
                     continue
+                pdfmetrics.registerFont(font)
+                return FONT_NAME
     raise ApiError("PDF_FONT_UNAVAILABLE",
-                   "未找到可嵌入的中文字体，请设置 NUTRIPULSE_REPORT_FONT 为 TTF 字体路径", 503)
+                   "未找到可嵌入的中文字体，请设置 NUTRIPULSE_REPORT_FONT 为 TTF 字体路径", 503) from last_error
 
 
 def _number(value: float | None, unit: str = "") -> str:
