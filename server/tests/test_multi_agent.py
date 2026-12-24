@@ -124,7 +124,7 @@ class MultiAgentAndElasticRulesTest(unittest.TestCase):
         self.assertTrue(accepted["verification"]["ok"])
         self.assertIn(accepted["verification"]["mode"], ("shifted", "downgraded_recovery"))
 
-        # Verify DB actually updated the scheduled session!
+        # Verify DB actually updated the scheduled session AND fitness.active_plan() reads cleanly!
         with connect() as db:
             row = db.execute(
                 "SELECT scheduled_date, overrides_json FROM plan_session_instances WHERE id=?",
@@ -132,6 +132,9 @@ class MultiAgentAndElasticRulesTest(unittest.TestCase):
             ).fetchone()
         self.assertIsNotNone(row)
         self.assertNotEqual(row["overrides_json"], "[]")
+        active = fitness.active_plan(today())
+        self.assertIsNotNone(active)
+        self.assertIsInstance(active["week_sessions"], list)
 
     def test_r5_micro_activation_triggers_after_inactivity_and_logs_gentle_workout(self):
         three_days_ago = (date.fromisoformat(today()) - timedelta(days=3)).isoformat()

@@ -214,11 +214,21 @@ def _session_dict(row) -> dict:
     original = json.loads(session.pop("template_json"))
     replacements = json.loads(session.pop("overrides_json"))
     effective = list(original)
+    exercise_replacements = []
+    reschedule_events = []
     for change in replacements:
-        effective[change["index"]] = change["replacement"]
+        if isinstance(change, dict) and "index" in change and "replacement" in change:
+            idx = change["index"]
+            if isinstance(idx, int) and 0 <= idx < len(effective):
+                effective[idx] = change["replacement"]
+            exercise_replacements.append(change)
+        elif isinstance(change, dict):
+            reschedule_events.append(change)
     session["exercises"] = effective
     session["original_exercises"] = original
-    session["replacements"] = replacements
+    session["replacements"] = exercise_replacements
+    if reschedule_events:
+        session["elastic_reschedules"] = reschedule_events
     session["minimum_duration_minutes"] = _cardio_minimum_minutes(session["title"], effective)
     return session
 
