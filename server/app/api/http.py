@@ -30,7 +30,10 @@ from app.infrastructure.agent import chat_memory
 from app.infrastructure.agent.sharing import POLICY_LOCK
 from app.application.recommendation import service as recommendation
 from app.application.recommendation import chat as food_chat
+from app.agent.memory import ALLOWED_CHECKIN_TAGS, MemoryManager
+from app.agent.trace import TraceRepository
 from app.application.agent.decision_card import DecisionCardService
+from app.infrastructure.llm.cache import CacheRepository
 from app.infrastructure.db.database import connect, migrate, transaction
 from app.infrastructure.db.seed import seed
 from app.infrastructure.content.feed import refresh_feed, public_articles
@@ -42,12 +45,15 @@ from app.infrastructure.agent.operation import ACTIVE
 from app.config import ServerConfig
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure, record_request, recent_requests
-from app.shared.util import new_id, today
+from app.shared.util import USER_ID, new_id, today
 
 
 MAX_BODY = 5 * 1024 * 1024
 # 应用服务（构造注入仓储/规则/餐食门面），路由只调对象方法。
-decision_cards = DecisionCardService()
+memory_manager = MemoryManager()
+trace_repository = TraceRepository()
+cache_repository = CacheRepository()
+decision_cards = DecisionCardService(memory_manager=memory_manager, trace_repository=trace_repository)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -435,13 +441,47 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/recommendations/meals":
             return recommendation.recommend(body), 201
         if method == "GET" and path == "/decision-cards/today":
-            return decision_cards.today_card(query.get("trigger", "page_open"), query.get("date")), 200
+            polish = query.get("polish", "false").lower() == "true"
+            return decision_cards.today_card(query.get("trigger", "page_open"), query.get("date"), polish=polish), 200
         match = re.fullmatch(r"/decision-cards/([0-9a-f]{32})/accept", path)
         if match and method == "POST":
             return decision_cards.accept(match[1], body), 200
         match = re.fullmatch(r"/decision-cards/([0-9a-f]{32})/dismiss", path)
         if match and method == "POST":
             return decision_cards.dismiss(match[1]), 200
+        if method == "GET" and path == "/checkins/today":
+            day = query.get("date")
+            return {"checkin": memory_manager.get_checkin(day), "allowed_tags": list(ALLOWED_CHECKIN_TAGS)}, 200
+        if method == "POST" and path == "/checkins/today":
+            checkin = memory_manager.submit_checkin(body, body.get("local_date"))
+            card = decision_cards.today_card("checkin_saved", checkin["local_date"])
+            return {"checkin": checkin, "card": card}, 201
+        if method == "GET" and path == "/memories":
+            limit = int(query.get("limit", "20")) if str(query.get("limit", "20")).isdigit() else 20
+            return [m.to_view() for m in memory_manager.episodic.list_recent(limit)], 200
+        match = re.fullmatch(r"/memories/([0-9a-f]{32})", path)
+        if match and method == "DELETE":
+            return memory_manager.episodic.delete(match[1]), 200
+        if method == "GET" and path == "/agent/traces":
+            limit = int(query.get("limit", "20")) if str(query.get("limit", "20")).isdigit() else 20
+            return trace_repository.list_recent(limit), 200
+        if method == "GET" and path == "/agent/metrics":
+            with connect() as db:
+                card_rows = db.execute(
+                    "SELECT status, COUNT(*) AS n FROM decision_cards WHERE user_id=? GROUP BY status",
+                    (USER_ID,),
+                ).fetchall()
+            cards_by_status = {r["status"]: int(r["n"]) for r in card_rows}
+            decided = cards_by_status.get("ACCEPTED", 0) + cards_by_status.get("DISMISSED", 0)
+            return {
+                "cache": cache_repository.stats(),
+                "traces": trace_repository.metrics(),
+                "memories_count": memory_manager.episodic.count(),
+                "decision_cards": {
+                    "by_status": cards_by_status,
+                    "acceptance_rate": round(cards_by_status.get("ACCEPTED", 0) / decided, 4) if decided else 0.0,
+                },
+            }, 200
         match = re.fullmatch(r'/recommendations/([0-9a-f]{32})', path)
         if match and method == 'GET':
             return recommendation.get_recommendations(match[1]), 200

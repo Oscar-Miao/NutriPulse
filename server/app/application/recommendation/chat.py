@@ -10,6 +10,8 @@ from app.application.nutrition.service import create_meal
 from app.application.profile.service import get_profile, check_profile_context, check_nutrition_eligibility, check_dietary_constraints
 from app.application.recommendation.service import (_candidate_rows, _ingredient_nutrition,
                                                     _violates_ingredients, _within_energy_budget)
+from app.agent.memory import MemoryManager
+from app.agent.orchestrator import AgentOrchestrator
 from app.infrastructure.agent.gateway import invoke
 from app.infrastructure.agent.operation import AgentOperation
 from app.infrastructure.agent import chat_memory
@@ -170,26 +172,45 @@ def send_message(chat_id: str, content: str, *, operation: AgentOperation | None
         catalog = [{"id": r["id"], "name": r["name"]} for r in db.execute("SELECT id,name FROM food_items ORDER BY id")]
     safe_recipes = _safe_recipes(state, budget)
     history = [{"role": m["role"], "content": m["content_redacted"]} for m in session["messages"][-12:]]
-    response = invoke("food_chat", {
-        "messages": history + [{"role": "user", "content": content}],
-        "context": {"goal_type": state["goal"]["goal_type"] if state["goal"] else None,
-                    "remaining_kcal": budget["energy"]["remaining_kcal"],
-                    "dining": state["dining"],
-                    "allergies": state["allergies"], "restrictions": state["restrictions"],
-                    "preferences": state["preferences"], "known_foods": catalog,
-                    "safe_recipes": [{"recipe_id": key, "name": value["recipe"]["name"],
-                                      "estimated_cost_cny": value["recipe"]["estimated_cost_cny"],
-                                      "nutrition": value["nutrition"]}
-                                     for key, value in safe_recipes.items()]},
-        "instruction": "用中文多轮澄清并提出饮食方案。只返回 JSON：reply 字符串；可选 proposal 对象含 meal_type 和 recipe_id（从 safe_recipes 选择），服务端会按菜谱重建食材与价格。未设置价格上限时，也可返回含 items 的自由方案，每项提供 name、food_id、grams、kcal、allergens。过敏原、忌口与价格上限是绝对约束。"
-    }, operation=operation)
+    chat_context = {
+        "goal_type": state["goal"]["goal_type"] if state["goal"] else None,
+        "remaining_kcal": budget["energy"]["remaining_kcal"],
+        "dining": state["dining"],
+        "allergies": state["allergies"],
+        "restrictions": state["restrictions"],
+        "preferences": state["preferences"],
+        "known_foods": catalog,
+        "safe_recipes": [
+            {
+                "recipe_id": key,
+                "name": value["recipe"]["name"],
+                "estimated_cost_cny": value["recipe"]["estimated_cost_cny"],
+                "nutrition": value["nutrition"],
+            }
+            for key, value in safe_recipes.items()
+        ],
+    }
+    orchestrator = AgentOrchestrator()
+    agent_context = orchestrator.memory.build_context(today(), state, budget)
+    remaining_val = float(budget["energy"]["remaining_kcal"]) if budget["has_target"] else None
+    response = orchestrator.run_meal_chat(
+        chat_id=chat_id,
+        user_content=content,
+        history=history,
+        chat_context=chat_context,
+        safe_recipes=safe_recipes,
+        agent_context=agent_context,
+        remaining_kcal=remaining_val,
+        operation=operation,
+        allow_fallback_on_unavailable=False,
+    )
     reply = response.get("reply")
     require(isinstance(reply, str) and 1 <= len(reply) <= 4000, "Agent 回复格式无效", "AGENT_INVALID_RESPONSE")
     proposal = response.get("proposal")
     if proposal is not None:
         require(isinstance(proposal, dict), "Agent 方案格式无效", "AGENT_INVALID_RESPONSE")
         proposal = _canonical_proposal(proposal, state, budget)
-    result = {"reply": reply, "proposal": proposal, "chat_id": chat_id}
+    result = {"reply": reply, "proposal": proposal, "chat_id": chat_id, "trace": response.get("trace")}
     with POLICY_LOCK:
         with operation.lock if operation else nullcontext(), transaction() as db:
             check_policy_version(db, session['policy_version'])

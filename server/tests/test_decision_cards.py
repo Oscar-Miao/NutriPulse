@@ -245,7 +245,7 @@ class OoStructureTest(unittest.TestCase):
     def test_rules_are_polymorphic(self):
         from app.application.agent import decision_rules as rules
         self.assertTrue(all(isinstance(rule, rules.DecisionRule) for rule in rules.RULES))
-        self.assertEqual([rule.rule_id for rule in rules.RULES], ["R1", "R2", "R3"])
+        self.assertEqual([rule.rule_id for rule in rules.RULES], ["R4", "R1", "R2", "R3", "R5"])
 
         class Always(rules.DecisionRule):
             rule_id = "R9"
