@@ -82,22 +82,22 @@ class _AgentMemoryPageState extends State<AgentMemoryPage> {
                       children: [
                         Expanded(
                           child: metric(
-                            '缓存命中率',
-                            '${(cache.n('estimated_hit_rate') * 100).toStringAsFixed(1)}%',
+                            '缓存命中率 %',
+                            cache.n('estimated_hit_rate') * 100,
                             color: P.green,
                           ),
                         ),
                         Expanded(
                           child: metric(
-                            'P95 延迟',
-                            '${traceStats.i('latency_p95_ms')}ms',
+                            'P95 延迟 ms',
+                            traceStats.i('latency_p95_ms'),
                             color: P.cyan,
                           ),
                         ),
                         Expanded(
                           child: metric(
-                            '采纳率',
-                            '${(cards.n('acceptance_rate') * 100).toStringAsFixed(0)}%',
+                            '采纳率 %',
+                            cards.n('acceptance_rate') * 100,
                             color: P.blue,
                           ),
                         ),
