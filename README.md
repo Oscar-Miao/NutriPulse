@@ -1,103 +1,92 @@
-# NutriPulse · Flutter 本地 Demo
+# NutriPulse v2.0 · 反断签弹性健康管理与多智能体系统
 
-当前分支使用 Flutter 重写 Android 客户端，入口位于 `client/`。Python 本地服务和既有数据库继续使用，通过增量迁移补充任务、隐私与并发版本。原生 Android 基线保留在 Git 的 `main` 分支；当前工作在 `flutter-migration` 分支中。
+**NutriPulse** 是一款采用纯面向对象分层架构开发的饮食、健身与弹性生活调度软件（Flutter 跨平台客户端 + Python/SQLite 云端服务 + 三角色多智能体引擎）。
 
-第一次运行请看 [启动说明](启动说明.md)。版本上传与切换见 [Git 分支使用说明](Git分支使用说明.md)。迁移范围、验证方式和边界见 [Flutter 迁移验收](docs/Flutter迁移验收.md)。
+核心差异化理念：**拒绝“旧仪表盘 + 套壳聊天框”**，通过 **三层记忆架构 + 手机真实硬件传感器/天气/1 秒状态感知 + R1–R5 弹性止损规则 + 三角色确定性安全仲裁（Perception → Planner ↔ SafetyCritic）**，把健康管理做成低摩擦的“弹性生活调度决策卡”。
 
-2026-11-01–03 对照 V1.1 PRD 的检查、改进和待验收事项见 [PRD 落实检查](docs/PRD落实检查.md)。主业务骨架及多项个人字段已有实现，完整质量、并发与设备验收仍有缺口。
+---
 
-当前只按原 PRD 推进，不扩写 PRD。最新 `042` 补齐体重/体脂历史分页、changes/删除、固定页幂等与断点续传，并保留 041 的追加测量历史。完整身体历史需要额外授权，未获授权时明确只读近 30 天；其他设备类型仍有全量/增量缺口。完整后端 466 项、Flutter 182 项、真实 Dart HTTP 128 项及 Agent HTTP/SSE 11 项通过，静态分析无问题。Android 原生同步与来源专项 9 项通过，使用合成 SDK 记录，不能替代真实设备验收。全部 107 个编号和剩余工作见 [逐项矩阵](docs/PRD逐项验收矩阵.md)，接口与边界见 [身体同步说明](docs/身体历史同步与断点续传说明.md) 和 [PRD 落实检查](docs/PRD落实检查.md)。
+## 一、一键启动（Docker Compose）
 
-## 启动
+### 1. 本地评测 / 答辩一键启动（零外部依赖）
+```bash
+docker compose -f docker-compose.local.yml up --build
+```
+启动后访问健康检查：`http://127.0.0.1:8787/api/v1/health`（默认演示令牌 `nutripulse-local-demo-token-2026`，内置中文字体支持 PDF 导出，SQLite 数据持久化在 Docker Volume）。
 
-电脑服务窗口：
+### 2. 云端 / Cloudflare Tunnel 部署（推荐生产/真机演示）
+1. 复制配置模板并填入 OpenAI 兼容大模型 Key 与 ≥ 24 位随机 `NUTRIPULSE_API_TOKEN`：
+   ```bash
+   cp .env.example .env
+   ```
+2. 启动并自动接入已有 `cloudflared` 所在的 `netkeeper_default` 网络：
+   ```bash
+   docker compose up -d --build
+   ```
+3. 验证公网 HTTPS 接口：`https://<your-public-domain>/api/v1/health`。
 
-```powershell
-cd E:\AndroidProject\AppDemo\server
-python -m pip install -r requirements.txt
-python run.py
+---
+
+## 二、客户端运行与构建（Android / Web / iOS）
+
+```bash
+cd client
+flutter pub get
+flutter analyze                 # 静态分析（0 问题）
+flutter test                    # 184 项单元与组件测试
+flutter build apk --debug       # 构建 Android APK（内置 Health Connect + 硬件计步传感器）
+flutter build web               # 构建 Web 调试/展示端
 ```
 
-启动 Android 模拟器后，在另一个 PowerShell 窗口运行：
+- **Android 真机/模拟器**：已接入 `HealthConnectAdapter`（步数/活动热量/心率/体重/体脂）与 `pedometer` 硬件计步传感器（`TYPE_STEP_COUNTER`）。
+- **iOS 真机（支持免费 Apple 开发者账号）**：在 macOS 上执行 `flutter create --platforms=ios .` 并配置 `NSMotionUsageDescription`，通过 `CoreMotion.CMPedometer` 采集真实步数（自动优雅降级跳过需付费证书的 HealthKit）。
+- **Web 调试端**：支持 URL 参数快速连云端，如 `?api=https://your-domain&token=your-token`。
 
-```powershell
-cd E:\AndroidProject\AppDemo
-.\tools\run_flutter.ps1
-```
+---
 
-这台电脑的 Flutter SDK 安装在 `tmp/flutter-sdk`，已由 `.gitignore` 排除。使用其他位置的 SDK 时，执行 `.\tools\run_flutter.ps1 -FlutterSdk C:\develop\flutter`。脚本会在 `client` 目录运行 Flutter，并应用这台电脑需要的 Gradle 临时目录配置。
-
-如果 Flutter 已加入 PATH，也可直接在 `client` 目录执行 `flutter pub get` 和 `flutter run`。Android Studio 应打开 **client 文件夹**，并安装 Flutter / Dart 插件。
-
-## 项目结构
+## 三、核心架构与目录导览（面向团队协作与答辩）
 
 ```text
-AppDemo/
+NutriPulse/
+├─ Dockerfile / docker-compose.yml / docker-compose.local.yml  # 一键容器化部署
+├─ .env.example                                                # OpenAI 兼容 LLM 与云端配置模板
+├─ server/
+│  ├─ app/config.py                 # ServerConfig (local/cloud) + .env 加载
+│  ├─ app/api/http.py               # REST API / CORS / SSE / 鉴权路由
+│  ├─ app/agent/                    # 【智能体核心包】
+│  │  ├─ memory.py                  #   三层记忆（Working / Constraints / Episodic）
+│  │  ├─ orchestrator.py            #   三角色协作（Perception / Planner / SafetyCritic ≤3轮）
+│  │  └─ trace.py                   #   执行轨迹持久化与可观测指标
+│  ├─ app/infrastructure/llm/       # 【大模型基础设施】
+│  │  ├─ openai_provider.py         #   OpenAI 兼容适配器（文本 + VLM 识餐）
+│  │  ├─ cache.py                   #   SQLite 缓存装饰器（CachedModelProvider）
+│  │  └─ prompts.py                 #   Prompt 模板与鲁棒 JSON 提取
+│  ├─ app/infrastructure/context/   # Open-Meteo 实时天气感知客户端
+│  ├─ app/application/              # 业务 Service 门面与 R1-R5 决策卡服务
+│  ├─ app/domain/                   # 不可变领域实体（DecisionCard / MealEntry / 能量代谢模型）
+│  ├─ migrations/                   # 001–046 SQLite 增量迁移
+│  ├─ tests/                        # 490+ 后端单元与 HTTP 黑盒测试
+│  └─ tools/eval_agent.py           # 智能体定量准确率 / 安全拦截率 / 缓存加速评测脚本
 ├─ client/
-│  ├─ lib/core/          API、状态、时间口径、原生平台通道
-│  ├─ lib/ui/            配色、卡片、表单、待确认请求
-│  ├─ lib/features/      饮食、健身、推荐对话、统计、个人配置
-│  ├─ android/           Flutter Android 宿主与系统能力桥接
-│  ├─ test/              Dart 单元与组件测试
-│  └─ tool/              对隔离服务的接口验收工具、模拟 Agent
-├─ server/               现有 Python API / SQLite / Agent 网关
-├─ docs/                 迁移验收、原生版本历史验收资料
-└─ tools/                Windows 启动脚本、文档工具
+│  ├─ lib/core/api.dart             # 跨平台 HTTP/SSE 客户端（零 dart:io 依赖）
+│  ├─ lib/core/device_ports.dart    # Ports & Adapters（HardwareSensorPort + PhoneSensorSyncService）
+│  ├─ lib/features/diet/            # 1 秒状态感知条、R1-R5 弹性决策卡与轨迹折叠面板
+│  └─ lib/features/profile/         # Layer-3 长期记忆透明管理与 Agent 指标看板
+└─ docs/
+   ├─ uml/                          # 用例图 / 类图 / 双顺序图（PlantUML）及代码对照表
+   ├─ OO建模说明.md                  # OO 设计原则与代码证据
+   └─ 智能体性能评测报告.md          # 定量评测结果（可直接用于报告第 11 & 16.6 章）
 ```
 
-界面沿用 Stitch 风格：饮食绿 `#2ECC71`、健身橙红 `#FF5252`、蛋白蓝 `#3498DB`、脂肪黄 `#F1C40F`、冰蓝 `#00BEC5`、背景 `#F8F9FA`；白色卡片 16dp 圆角，阴影透明度 0.04。
+---
 
-## 功能
+## 四、测试与定量评测命令
 
-- 饮食：日历、热量与宏量营养看板、四餐账本、食品检索和常吃食物、计划转实际、编辑删除与撤销、饮水修正、资讯轮播；拍照/相册归一化、AI 识餐复核、本机加密照片草稿。
-- 健身：运动项目/强度/分钟数估算、自定义消耗、次数组与计时组、自重和外部负重、RPE/RIR、休息倒计时、六套计划筛选与跟练、动作替代、训练后营养建议。
-- 推荐：按服务端营养预算与偏好推荐、份量缩放、菜谱及替代食材、反馈、盲盒转盘、多轮 Agent 对话、确认后预记入饮食。
-- 统计：日/周/月/年范围、摄入/消耗/BMR/净差复合图、宏量供能、体脂与周训练容量双轴、独立体重趋势、习惯记录、诊断与历史版本、PDF 导出。
-- 个人：身体档案、测量、自填职业活动与日常平均步数、目标体重/日期/热量调整及预览确认、公式/手工 BMR、自定义活动系数与营养目标锁定、过敏忌口与饮食预算、训练偏好、设备授权与历史管理、JSON 导出和确认清空、连接诊断及本地电脑配对。
-- Android 系统接入使用 Flutter MethodChannel：相机/相册、文件导出、Keystore 加密存储、Health Connect 读取与撤销。原应用包名 `com.example.appdemo` 保留，可覆盖安装调试版。
-- 离线：饮食、健身、统计、档案保留最近一次成功读取的加密快照；仅同服务、同日期/筛选可读取，标明时间并禁止写入，分类清空时删除快照。
-- 休息计时：暂停/继续、+15 秒、跳过及系统本地提醒；后台提醒由用户主动授权通知和闹钟权限，未授权时保留应用内计时。
+```bash
+# 后端全量测试
+cd server
+python -m unittest discover -s tests
 
-所有 Agent 请求仍由联网的本地电脑服务发起；客户端只调用本地 API。真实 Agent 网关需按 [服务端说明](server/README.md) 配置。未配置时，识餐和对话返回明确错误；推荐和诊断的规则来源由服务端标注。
-
-识餐和对话已接入可取消任务及 SSE 状态流；网络中断后可查询原任务，服务端 60 秒超时会终止本地上游连接。使用当前源码需重启电脑服务，加载迁移 `021`–`033` 和新接口，并配套构建客户端。SSE 展示任务状态与最终结构化结果，不代表真实模型逐 token 输出。
-
-餐食编辑、确认吃过、删除/撤销和饮水总量修正现携带读取时的版本。记录已变化时会拒绝覆盖并保留表单输入；可确认后读取最新内容重新编辑。旧页面不会在个人数据清空后写回已清除的饮水总量。服务端与 APK 需一同更新，旧客户端缺少版本的相关请求会返回校验错误。
-
-基础档案、饮食偏好和训练偏好使用各自的版本，冲突后可确认重读。目标切换必须先预览再确认；预览后资料、测量或当前目标改变时，需重新预览并确认。档案/测量写入与目标重算一同提交或回滚；未选择代谢公式性别时不会默认保存为男性公式。
-
-身体信息可填写职业活动类别和日常平均步数。它们是自填背景，不是今日设备实测；留空为未知，明确 0 会保留为零。画像保存来源、更新时间和分组版本，旧记录不猜测补填；新目标保存当时画像，旧快照不回写。职业和平均步数不会自动切换活动等级或再次增加预算；界面说明标准系数、自定义系数优先级及 `max(TDEE, BMR + 去重活动消耗)` 的预算口径。清空运动保留自填画像，清空档案/全部数据则重置。
-
-点击阶段目标卡片可编辑目标体重、计划日期及自定义热量调整。留空调整采用阶段默认，明确填写 0 表示手工零调整；超出默认建议范围会提示复核。日期按档案时区校验，作为计划记录，不反推热量或保证按期达标，到期也不自动结束目标。调整、日期及体重与预览指纹和目标快照绑定；后续代谢/测量/校准来源变化保留已确认设置，最终预算仍遵守现有营养锁定和自动热量下限。
-
-“代谢与营养目标”可切换公式/手工 BMR、填写自定义活动系数，并分别锁定热量、碳水、蛋白质、脂肪、纤维和饮水。保存前显示计算预览并确认；后续测量和阶段切换保留锁定值，清空对应输入后恢复自动分配。手工 BMR 保留原输入精度，不要求补造公式性别、身高或体重；生成目标仍需成年生日和阶段目标。观测期校准已完成本地业务验证；完整字段来源仍未补齐。
-
-首次使用和升级后需明确填写自动目标适用范围。未确认、孕哺期或特殊疾病/需专业指导时，不生成自动目标，并暂停现有自动目标在当天及之后的预算用途；不提供自动饮食方案，仍可手工记账、识餐复核及查看历史。重新启用需再预览确认。判断依据为用户填报及生日检查，不代表医学评估；不会从公式性别推断孕哺情况。迁移 `026` 为旧目标保留原数值与快照，并记录暂停时间，不默认把旧用户判定为适用。
-
-个人页“记录测量 / 查看历史”支持补录实际日期和时间、体重、体脂和腰围，分页查看来源与测量时间。新时间须包含时区且不能在未来；历史补录不覆盖最新测量，计算输入未变时也不重写当前目标快照。结果未明的保存加密保留在本机，重试沿用原内容和请求键，清空档案/全部数据时删除本机测量草稿。新测量接口须携带测量列表返回的版本；数据清空后，旧请求不能重新写入。
-
-“14–28 天趋势校准”使用已结束窗口的实吃、体重及体脂记录估算观测期平均消耗，逐日缺失不会当作零摄入。采用前须复核记录并预览确认，当前 BMR 来源与营养锁定保持；可明确恢复活动系数估算。保存的是当时确认的固定观测值，后续记录变化不会自动改写该校准。删除引用的摄入或设备测量会清除相关快照与目标，并提示重新选择来源；无关设备历史清理保留手工目标历史。合成/接口/组件验证不代表已验证个人精度。
-
-个人页的“个人数据与隐私”提供联网 AI 共享授权（默认关闭）、对话保留（不保存/30/90 天）、本机照片草稿保留（不保留/7 天/长期）和本机删除。开启共享前会说明发送范围；关闭后禁止新的模型任务并终止本地在途连接，推荐和诊断可继续使用标明来源的规则结果。不保存对话时，正文和方案仅在电脑进程内暂存，退出、确认或闲置 30 分钟后清除；已确认的饮食账本保留。缩短保留时间会先确认再清理，既有备份和导出文件需另行管理。后台照片到期清理由 Android JobScheduler 调度，读取前也检查期限；系统强制停止、休眠等会影响后台执行时机。
-
-## 验证与构建
-
-在 `client` 目录：
-
-```powershell
-flutter analyze
-flutter test
-flutter build apk --debug
+# 运行智能体定量评测并生成 Markdown 报告（加 --live 额外实测真实 LLM 冷/热缓存加速比）
+python tools/eval_agent.py --live --write-doc
 ```
-
-APK：`client/build/app/outputs/flutter-apk/app-debug.apk`。构建产物不提交 Git。
-
-真实接口验收工具只对独立测试数据库运行，步骤见 [迁移验收](docs/Flutter迁移验收.md)。服务端测试保持原有方式：在 `server` 执行 `python -m unittest discover -s tests -v`。
-
-## 当前运行边界
-
-当前配置和构建目标为 Android，最低 Android 8 / API 26。Health Connect 依赖设备系统、授权及其他运动应用先写入数据；不会直接读取 Apple Watch。尚未用真实穿戴设备或真实联网 Agent 验证结果质量。所有热量、营养与运动消耗均为估算。
-
-个人数据仍存放在 `server/data/`，未加入 Git。Flutter 不迁移或覆盖服务端个人数据库。本机待重试写入和访问凭据加密保存；同一次保存重试保留原请求内容与去重键。被忽略的个人数据需要单独备份。
-
-本机设置读取失败会显示启动恢复页，需用户主动重新读取。若访问凭据损坏，可确认后只清除本机凭据，再通过连接设置重新配对；不会自动把解密失败当成空令牌。照片草稿读取失败在草稿区域显示，并提供确认删除入口。

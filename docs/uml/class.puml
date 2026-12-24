@@ -1,9 +1,7 @@
 @startuml
-' NutriPulse 类图（与代码一致，2026-12-22 核对）
-' 覆盖：领域实体（domain/entities.py）、决策卡规则（application/agent/decision_rules.py）、
-' 决策卡服务（application/agent/decision_card.py）、餐食门面（nutrition/nutrition_service.py）、
-' 仓储（infrastructure/db/decision_card_repository.py）、模型适配器（infrastructure/agent/provider.py）
+' NutriPulse 核心类图（与代码 100% 一致，2026-12-24 核对，对应报告第 5、7、16 章）
 skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
 
 package "domain 领域层" {
   class MealItem {
@@ -15,126 +13,176 @@ package "domain 领域层" {
     +id: str
     +meal_type: str
     +status: str
-    +note: str
     +items: tuple~MealItem~
-    +version: str
-    +recipe_id: str
     +is_planned(): bool
-    +title(): str
     +total_kcal(): float
     +from_api(meal, recipe_id)$: MealEntry
   }
   class DecisionCard {
-    +PENDING: str
-    +ACCEPTED: str
-    +DISMISSED: str
-    +EXPIRED: str
     +id: str
-    +local_date: str
-    +trigger: str
     +rule_id: str
     +status: str
     +action: str
     +title: str
     +reason: str
-    +params: dict
-    +alternatives: tuple~dict~
-    +evidence: tuple~dict~
-    +applied_ref: str
-    +is_pending(): bool
     +allows_recipe(recipe_id): bool
     +accepted(applied_ref, when): DecisionCard
     +closed(status, when): DecisionCard
-    +payload(): dict
     +to_view(): dict
   }
 }
 
-package "application 应用层" {
+package "agent 智能体与三层记忆层 (app/agent)" {
+  class MemoryManager {
+    +checkins: DailyCheckinRepository
+    +episodic: EpisodicMemoryStore
+    +weather_client: WeatherClient
+    +submit_checkin(data, day): dict
+    +build_context(day, profile, state): AgentContext
+  }
+  class AgentContext {
+    +working: WorkingContextMemory
+    +constraints: ProfileConstraintMemory
+    +episodic: tuple~EpisodicMemory~
+    +to_prompt_dict(): dict
+  }
+  class TraceRepository {
+    +save(trace): AgentTrace
+    +list_recent(limit): list
+    +metrics(): dict
+  }
+  abstract class AgentRole {
+    +name: str
+    +execute(*args, **kwargs)
+  }
+  class PerceptionAgent {
+    +execute(text, context): PerceptionOutput
+  }
+  class PlannerAgent {
+    -provider: ModelProvider
+    +execute(messages, chat_context, perception, fix_hint): dict
+    +polish_card(draft, context): dict
+  }
+  class SafetyCriticAgent {
+    +execute(proposal, safe_recipes, perception, remaining_kcal): CriticVerdict
+    +verify_card(draft, context): CriticVerdict
+  }
+  class AgentOrchestrator {
+    +MAX_ROUNDS = 3
+    +memory: MemoryManager
+    +traces: TraceRepository
+    +run_meal_chat(...): dict
+    +audit_decision_card(card_id, draft, ctx): tuple
+  }
+}
+
+package "application 应用与策略层" {
   abstract class DecisionRule {
     +rule_id: str
     +priority: int
     +evaluate(ctx: dict): dict
   }
+  class ElasticRecoveryRule {
+    +rule_id = "R4"
+    +priority = 0
+  }
   class BudgetRule {
     +rule_id = "R1"
     +priority = 1
-    +evaluate(ctx): dict
   }
   class ProteinRule {
     +rule_id = "R2"
     +priority = 2
-    +evaluate(ctx): dict
   }
   class RepeatRule {
     +rule_id = "R3"
     +priority = 3
-    +evaluate(ctx): dict
+  }
+  class MicroActivationRule {
+    +rule_id = "R5"
+    +priority = 5
   }
   class DecisionCardService {
     -repository: DecisionCardRepository
     -nutrition: NutritionService
-    -profile_provider
-    -summary_provider
-    -candidate_provider
+    -memory: MemoryManager
+    -orchestrator: AgentOrchestrator
     -rules: tuple~DecisionRule~
-    -clock
-    +today_card(trigger, day): dict
+    +today_card(trigger, day, polish): dict
     +accept(card_id, data): dict
     +dismiss(card_id): dict
-    -_context(day, state, profile): dict
-    -_planned_meals(day): list~MealEntry~
-    -_recent_counts(day): dict
-    -_plan_from_recipe(recipe_id, meal_type, day, card_id, servings): dict
-    -_expire(card, code, message): None
   }
-  class NutritionService {
-    +list_meals(day): list
-    +get_meal(meal_id): dict
-    +create_meal(data, idempotency_key): dict
-    +delete_meal(meal_id, data): dict
-  }
+  class NutritionService
+  class FitnessService
+  class RecommendationService
+  class AnalyticsService
 }
 
 package "infrastructure 基础设施层" {
-  class DecisionCardRepository {
-    +pending_for(user_id, day): DecisionCard
-    +rule_ids_for(user_id, day): list~str~
-    +add(card): None
-    +get(user_id, card_id): DecisionCard
-    +update(card): None
-    +recipe_id_for(source_type, source_ref_id): str
-  }
   abstract class ModelProvider {
     +configured(): bool
     +invoke(agent_type, payload, timeout, operation): dict
   }
-  class GatewayProvider {
-    +configured(): bool
+  class OpenAICompatibleProvider {
     +invoke(agent_type, payload, timeout, operation): dict
   }
-  class Handler {
-    +_route(method, path, query, body, request_id)
+  class CachedModelProvider {
+    +inner: ModelProvider
+    +repository: CacheRepository
+    +invoke(agent_type, payload, timeout, operation): dict
   }
+  class GatewayProvider
+  class ServerConfig {
+    +mode: str
+    +host: str
+    +port: int
+    +validate(): None
+  }
+  class DecisionCardRepository
+  class WeatherClient
+}
+
+package "client 跨平台客户端端口 (Flutter)" {
+  interface HardwareSensorPort {
+    +readTodaySteps(): HardwareStepReading
+  }
+  class PedometerSensorAdapter
+  class PhoneSensorSyncService
+  class NativeDevice
 }
 
 MealEntry "1" *-- "*" MealItem
+DecisionRule <|-- ElasticRecoveryRule
 DecisionRule <|-- BudgetRule
 DecisionRule <|-- ProteinRule
 DecisionRule <|-- RepeatRule
-ModelProvider <|-- GatewayProvider
-DecisionCardService *-- DecisionCardRepository : 注入
-DecisionCardService *-- NutritionService : 注入
-DecisionCardService o-- DecisionRule : 规则集 RULES
-DecisionCardService ..> DecisionCard : 创建 / 状态迁移
-DecisionCardService ..> MealEntry : 读取计划餐
-DecisionCardRepository ..> DecisionCard : 行映射为实体
-Handler ..> DecisionCardService : 调用 today_card / accept / dismiss
-GatewayProvider ..> ModelProvider : 实现
+DecisionRule <|-- MicroActivationRule
 
-note right of DecisionCardService
-  构造函数注入依赖：
-  仓储、餐食门面、规则集、画像/汇总提供者
-  → 可用 Spy 替身单测（tests/test_decision_cards.py）
-end note
+AgentRole <|-- PerceptionAgent
+AgentRole <|-- PlannerAgent
+AgentRole <|-- SafetyCriticAgent
+AgentOrchestrator *-- PerceptionAgent
+AgentOrchestrator *-- PlannerAgent
+AgentOrchestrator *-- SafetyCriticAgent
+AgentOrchestrator *-- MemoryManager
+AgentOrchestrator *-- TraceRepository
+MemoryManager ..> AgentContext : 汇聚三层记忆
+MemoryManager o-- WeatherClient
+
+ModelProvider <|-- OpenAICompatibleProvider
+ModelProvider <|-- CachedModelProvider
+ModelProvider <|-- GatewayProvider
+CachedModelProvider o-- ModelProvider : 装饰器缓存
+PlannerAgent --> ModelProvider : 依赖倒置
+
+DecisionCardService *-- DecisionCardRepository
+DecisionCardService *-- NutritionService
+DecisionCardService *-- MemoryManager
+DecisionCardService *-- AgentOrchestrator
+DecisionCardService o-- DecisionRule
+DecisionCardService ..> DecisionCard
+
+HardwareSensorPort <|.. PedometerSensorAdapter
+PhoneSensorSyncService o-- HardwareSensorPort
+NativeDevice o-- HardwareSensorPort
 @enduml

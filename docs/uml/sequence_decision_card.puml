@@ -1,61 +1,45 @@
 @startuml
-' 今日决策卡闭环（已实现，对应 app/application/agent/decision_card.py）
+' 今日弹性调度决策卡闭环（R1-R5 + 三层记忆 + 安全仲裁，已落地实现）
 autonumber
 actor "用户" as User
-participant "Flutter App" as App
+participant "Flutter App\n(CheckinPanel / DecisionCardPanel)" as App
 participant "HTTP API\n(http.py)" as API
+participant "MemoryManager\n(三层记忆 + 天气)" as Mem
 participant "DecisionCardService" as Svc
+participant "DecisionRule\n(R4/R1/R2/R3/R5)" as Rule
+participant "AgentOrchestrator\n(Perception/Planner/Critic)" as Orch
 database "SQLite" as DB
-participant "规则 R1/R2/R3" as Rule
-participant "NutritionService" as Nut
 
-App -> API : GET /decision-cards/today?trigger=page_open
-API -> Svc : today_card(trigger)
-Svc -> DB : 查当天 PENDING 卡片
-alt 已有待处理卡
-  Svc --> API : 返回该卡
-else 无待处理卡
-  Svc -> Svc : 校验适用范围 / 读 day_summary、list_meals
-  Svc -> DB : 查当天已出卡数（≥ MAX_CARDS_PER_DAY 则返回 null）
-  Svc -> Svc : 构造 DecisionContext\n预算 / 蛋白 / 计划餐 / 近7天重复 / 安全候选
-  loop R1 -> R2 -> R3（取第一条未展示过的命中）
-    Svc -> Rule : evaluate(ctx)
-    Rule --> Svc : card 或 None
-  end
-  Svc -> DB : INSERT decision_cards(status=PENDING)
-  Svc --> API : card
+User -> App : 1 秒状态打卡（疲惫 + 膝盖不适）或同步硬件计步
+App -> API : POST /api/v1/checkins/today
+API -> Mem : submit_checkin() + Open-Meteo 天气
+Mem -> DB : UPSERT daily_checkins + 沉淀 Layer-3 记忆
+API -> Svc : today_card(trigger="checkin_saved")
+Svc -> Mem : build_context(day, profile, day_summary)
+Mem --> Svc : AgentContext（Working + Constraints + Episodic）
+loop 按优先级遍历 R4 -> R1 -> R2 -> R3 -> R5
+  Svc -> Rule : evaluate(ctx)
+  Rule --> Svc : 命中草案（如 R4 弹性顺延训练）
 end
-API --> App : 200 {data: card | null}
-App -> User : 渲染卡片（标题 / 理由 / 证据 / 采纳 / 换一个 / 不用了）
+Svc -> Orch : audit_decision_card(card_id, draft, ctx)
+Orch -> DB : INSERT agent_traces
+Svc -> DB : INSERT decision_cards(status=PENDING)
+API --> App : 201 {checkin, card(含 trace)}
+App -> User : 展示弹性止损卡 + 可折叠 Agent 校验轨迹
 
-User -> App : 点「采纳」（换一个后携带 recipe_id）
-App -> API : POST /decision-cards/{id}/accept
-API -> Svc : accept(card_id, body)
-Svc -> DB : 读卡
-alt 已 ACCEPTED
-  Svc --> API : 幂等返回该卡
-else 非 PENDING
-  Svc --> API : 409 CARD_CLOSED
-else PENDING
-  Svc -> Svc : 复核适用范围与饮食限制
-  alt action = remove_planned
-    Svc -> Nut : delete_meal(meal_id, version)
-  else action = plan_meal
-    Svc -> Svc : 复核 recipe_id ∈ 本卡候选 且仍在安全候选池
-    opt 有 replace_meal_id
-      Svc -> Nut : delete_meal(旧计划餐)
-    end
-    Svc -> Nut : create_meal(PLANNED, source_type=decision_card)
-  end
-  Svc -> Svc : 回读 day_summary（剩余预算 / 蛋白 / 计划餐数）
-  Svc -> DB : UPDATE status=ACCEPTED, applied_ref, decided_at
-  Svc --> API : card + verification
+User -> App : 点击「采纳」
+App -> API : POST /api/v1/decision-cards/{id}/accept
+API -> Svc : accept(card_id)
+alt action = reschedule_session (R4)
+  Svc -> DB : 顺延 plan_session_instances 至空闲日 / 降级恢复拉伸
+else action = micro_activation (R5)
+  Svc -> DB : 记录 10 分钟低强度微激活运动
+else action = remove_planned / plan_meal (R1-R3)
+  Svc -> DB : 软删除或创建计划餐
 end
-API --> App : 200
-App -> User : “已采纳，计划已更新” + 刷新页面
-
-note over Svc, DB
-  计划餐被提前删除/改动时：卡片置 EXPIRED 并返回 409 CARD_STALE，
-  由客户端刷新后重新评估，不会对过期建议执行动作。
-end note
+Svc -> Mem : 沉淀反馈记忆（category=feedback）
+Svc -> Svc : 回读 day_summary / 排程验证 ok=true
+Svc -> DB : UPDATE decision_cards SET status='ACCEPTED'
+API --> App : 200 {card, applied, verification}
+App -> User : 刷新预算环、训练排程与记忆页
 @enduml
