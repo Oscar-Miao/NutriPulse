@@ -15,6 +15,7 @@ import 'diet_preferences_page.dart';
 import 'avatar_page.dart';
 import 'avatar_view.dart';
 import 'device_body_history_page.dart';
+import 'agent_memory_page.dart';
 import '../../ui/snapshot_data.dart';
 
 const activityNames = {
@@ -417,6 +418,17 @@ class ProfilePage extends StatelessWidget {
             Panel(
               child: Column(
                 children: [
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.psychology_outlined, color: P.green),
+                    title: const Text('Agent 长期记忆与评测指标'),
+                    subtitle: Text(app.device.platformLabel),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const AgentMemoryPage()),
+                    ),
+                  ),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.watch_outlined, color: P.cyan),

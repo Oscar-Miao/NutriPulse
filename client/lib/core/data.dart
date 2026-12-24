@@ -11,6 +11,7 @@ extension JsonValues on Json {
   Json obj(String key) => object(this[key]);
   List<Json> rows(String key) => records(this[key]);
   double n(String key) => (this[key] as num?)?.toDouble() ?? 0;
+  int i(String key, [int fallback = 0]) => (this[key] as num?)?.toInt() ?? fallback;
   String s(String key) => this[key]?.toString() ?? '';
 }
 

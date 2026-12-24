@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'data.dart';
 
 class ApiException implements Exception {
@@ -14,17 +14,18 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+/// Cross-platform HTTP & SSE client (Android / iOS / Web / Desktop, zero dart:io dependency).
 class ApiClient {
   String baseUrl;
   String token;
-  final HttpClient _http;
+  final http.Client _client;
+
   ApiClient({
     this.baseUrl = 'http://10.0.2.2:8787',
     this.token = '',
-    HttpClient? http,
-  }) : _http = http ?? HttpClient() {
-    _http.connectionTimeout = const Duration(seconds: 5);
-  }
+    http.Client? client,
+  }) : _client = client ?? http.Client();
+
   Future<Json> get(String path) => request('GET', path);
   Future<Json> post(String path, [Json? data, String? key]) =>
       request('POST', path, data: data ?? {}, key: key);
@@ -37,34 +38,50 @@ class ApiClient {
   /// Freeze connection credentials for an owned long-running operation.
   ApiClient fork() => ApiClient(baseUrl: baseUrl, token: token);
 
+  Map<String, String> _headers({
+    required String accept,
+    bool hasBody = false,
+    String? key,
+  }) {
+    final map = <String, String>{'Accept': accept};
+    if (!kIsWeb) {
+      map['User-Agent'] = 'NutriPulse/2.0';
+    }
+    if (token.isNotEmpty) {
+      map['Authorization'] = 'Bearer $token';
+    }
+    if (hasBody) {
+      map['Content-Type'] = 'application/json; charset=utf-8';
+      if (key != null) map['Idempotency-Key'] = key;
+    }
+    return map;
+  }
+
   Stream<Json> events(String path) async* {
-    HttpClientRequest? request;
+    final streamClient = http.Client();
     try {
-      request = await _http.getUrl(Uri.parse('$baseUrl/api/v1$path'));
-      request.followRedirects = false;
-      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-      if (token.isNotEmpty) {
-        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      }
-      final response = await request.close().timeout(
-        const Duration(seconds: 70),
-      );
+      final request = http.Request('GET', Uri.parse('$baseUrl/api/v1$path'))
+        ..followRedirects = false
+        ..headers.addAll(_headers(accept: 'text/event-stream'));
+      final response = await streamClient
+          .send(request)
+          .timeout(const Duration(seconds: 70));
       if (response.statusCode != 200) {
-        final body = object(
-          jsonDecode(await utf8.decoder.bind(response).join()),
-        );
+        final raw = await response.stream.bytesToString();
+        final body = object(jsonDecode(raw));
         throw ApiException(
           body.s('message'),
           code: body.s('code'),
           status: response.statusCode,
         );
       }
-      if (response.headers.contentType?.mimeType != 'text/event-stream') {
-        throw ApiException('电脑服务未返回事件流', code: 'INVALID_RESPONSE');
+      final contentType = (response.headers['content-type'] ?? '').toLowerCase();
+      if (!contentType.startsWith('text/event-stream')) {
+        throw ApiException('服务未返回事件流', code: 'INVALID_RESPONSE');
       }
       var bytes = 0;
       Stream<List<int>> bounded() async* {
-        await for (final chunk in response.timeout(
+        await for (final chunk in response.stream.timeout(
           const Duration(seconds: 70),
         )) {
           bytes += chunk.length;
@@ -85,22 +102,23 @@ class ApiClient {
           data.add(line.substring(5).trimLeft());
         }
       }
-    } on SocketException catch (error) {
+    } on TimeoutException catch (error) {
+      throw ApiException('任务状态连接超时，可查询任务或取消', code: 'TIMEOUT', cause: error);
+    } on http.ClientException catch (error) {
       throw ApiException(
-        '与电脑服务的事件流连接中断，可查询任务状态',
+        '与服务的事件流连接中断，可查询任务状态',
         code: 'CONNECTION_INTERRUPTED',
         cause: error,
       );
-    } on TimeoutException catch (error) {
-      throw ApiException('任务状态连接超时，可查询任务或取消', code: 'TIMEOUT', cause: error);
-    } on HttpException catch (error) {
+    } catch (error) {
+      if (error is ApiException) rethrow;
       throw ApiException(
-        '任务状态连接中断，可查询任务或取消',
+        '与服务的事件流连接中断，可查询任务状态',
         code: 'CONNECTION_INTERRUPTED',
         cause: error,
       );
     } finally {
-      request?.abort();
+      streamClient.close();
     }
   }
 
@@ -113,7 +131,7 @@ class ApiClient {
     final bytes = await _send(method, path, data, key, 'application/json');
     final envelope = object(jsonDecode(utf8.decode(bytes)));
     if (!envelope.containsKey('data')) {
-      throw ApiException('电脑服务返回的数据格式不正确', code: 'INVALID_RESPONSE');
+      throw ApiException('服务返回的数据格式不正确', code: 'INVALID_RESPONSE');
     }
     final result = envelope['data'];
     return result is List ? {'items': result} : object(result);
@@ -129,7 +147,7 @@ class ApiClient {
     );
     if (bytes.length < 5 ||
         ascii.decode(bytes.sublist(0, 5), allowInvalid: true) != '%PDF-') {
-      throw ApiException('电脑服务未返回有效 PDF');
+      throw ApiException('服务未返回有效 PDF');
     }
     return bytes;
   }
@@ -142,60 +160,55 @@ class ApiClient {
     String accept,
   ) async {
     try {
-      final request = await _http.openUrl(
-        method,
-        Uri.parse('$baseUrl/api/v1$path'),
-      );
-      request.followRedirects = false;
-      request.headers.set(HttpHeaders.acceptHeader, accept);
-      if (token.isNotEmpty) {
-        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      }
+      final request = http.Request(method, Uri.parse('$baseUrl/api/v1$path'))
+        ..followRedirects = false
+        ..headers.addAll(
+          _headers(accept: accept, hasBody: data != null, key: key),
+        );
       if (data != null) {
-        request.headers.contentType = ContentType.json;
-        if (key != null) request.headers.set('Idempotency-Key', key);
-        final payload = utf8.encode(jsonEncode(data));
-        request.contentLength = payload.length;
-        request.add(payload);
+        request.bodyBytes = utf8.encode(jsonEncode(data));
       }
-      final response = await request.close().timeout(
+      final streamed = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 70));
+      final chunks = <int>[];
+      await for (final chunk in streamed.stream.timeout(
         const Duration(seconds: 70),
-      );
-      final bytes = BytesBuilder();
-      await for (final chunk in response.timeout(const Duration(seconds: 70))) {
-        bytes.add(chunk);
-        if (bytes.length > 10 * 1024 * 1024) {
+      )) {
+        chunks.addAll(chunk);
+        if (chunks.length > 10 * 1024 * 1024) {
           throw ApiException('响应超过 10 MB，已停止读取');
         }
       }
-      final result = bytes.takeBytes();
-      if (response.statusCode >= 300) {
+      final result = Uint8List.fromList(chunks);
+      if (streamed.statusCode >= 300) {
         final body = object(jsonDecode(utf8.decode(result)));
         throw ApiException(
           body.s('message'),
           code: body.s('code'),
-          status: response.statusCode,
+          status: streamed.statusCode,
         );
       }
       return result;
-    } on SocketException catch (e) {
+    } on TimeoutException catch (e) {
+      throw ApiException('服务响应超时；保存请求可使用原内容重试', code: 'TIMEOUT', cause: e);
+    } on http.ClientException catch (e) {
       throw ApiException(
-        '无法连接电脑服务，请检查地址、端口和电脑上的服务窗口',
+        '无法连接服务，请检查服务地址、网络或令牌配置',
         code: 'CONNECTION_ERROR',
         cause: e,
       );
-    } on TimeoutException catch (e) {
-      throw ApiException('电脑服务响应超时；保存请求可使用原内容重试', code: 'TIMEOUT', cause: e);
-    } on HttpException catch (e) {
+    } catch (e) {
+      if (e is ApiException) rethrow;
       throw ApiException(
-        '与电脑服务的连接中断',
-        code: 'CONNECTION_INTERRUPTED',
+        '无法连接服务，请检查服务地址、网络或令牌配置',
+        code: 'CONNECTION_ERROR',
         cause: e,
       );
     }
   }
 
-  void close({bool force = false}) => _http.close(force: force);
+  void close({bool force = false}) => _client.close();
 }
 
 /// A write is frozen after the first attempt. Retrying keeps both content and key.
@@ -222,7 +235,7 @@ class PendingWrite {
   );
   Future<Json> send(ApiClient api) {
     if (serverUrl != null && api.baseUrl != serverUrl) {
-      throw ApiException('此待处理请求属于 $serverUrl，请切回该电脑服务后重试');
+      throw ApiException('此待处理请求属于 $serverUrl，请切回该服务后重试');
     }
     return api.post(path, payload, key);
   }

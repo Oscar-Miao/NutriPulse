@@ -502,8 +502,8 @@ Future<void> cardioSheet(BuildContext context, {Json? session}) async {
 }
 
 Future<void> recoverySheet(BuildContext context, String id) async {
-  final app = AppScope.of(context),
-      data = await AppScope.of(context).api.get('/workouts/$id/recovery');
+  final app = AppScope.of(context);
+  final data = await app.api.get('/workouts/$id/recovery');
   if (!context.mounted) return;
   await showModalBottomSheet(
     context: context,

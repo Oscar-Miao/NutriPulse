@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'api.dart';
 import 'data.dart';
+import 'device_ports.dart';
 import 'native_device.dart';
 import 'health_body_sync.dart';
 
@@ -25,6 +26,20 @@ class AppController extends ChangeNotifier {
     tab = value;
     revision++;
     notifyListeners();
+  }
+
+  /// Sync today's steps directly from phone hardware sensor (Android TYPE_STEP_COUNTER / iOS CoreMotion).
+  Future<HardwareStepReading> syncPhoneSteps({int? overrideSteps}) async {
+    if (deleting) throw ApiException('正在清空个人数据，请完成后再同步传感器');
+    final service = PhoneSensorSyncService(
+      api: api,
+      sensor: device.hardwareSensor,
+      readStorage: device.read,
+      writeStorage: device.write,
+    );
+    final reading = await service.syncTodaySteps(overrideSteps: overrideSteps);
+    if (!_disposed) refresh();
+    return reading;
   }
 
   Future<void> syncHealth({bool requestPermission = true}) async {

@@ -9,6 +9,7 @@ import '../../ui/snapshot_data.dart';
 import 'meal_editor.dart';
 import 'scan_page.dart';
 import 'photo_draft_panel.dart';
+import 'checkin_panel.dart';
 import 'decision_card_panel.dart';
 
 class DietPage extends StatefulWidget {
@@ -99,6 +100,7 @@ class _DietPageState extends State<DietPage> {
             ),
             const PendingBanner('meal'),
             const PendingBanner('water'),
+            CheckinPanel(date: day),
             DecisionCardPanel(date: day),
             Panel(
               child: Column(
