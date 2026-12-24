@@ -256,6 +256,7 @@ def _clear_agent(db) -> None:
     db.execute("DELETE FROM recommendation_sessions WHERE user_id=?", (USER_ID,))
     db.execute("DELETE FROM chat_sessions WHERE user_id=?", (USER_ID,))
     db.execute("DELETE FROM agent_runs WHERE user_id=?", (USER_ID,))
+    db.execute("DELETE FROM agent_response_cache")
     db.execute("DELETE FROM daily_energy_snapshots WHERE user_id=?", (USER_ID,))
 
 
