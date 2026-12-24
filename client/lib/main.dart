@@ -122,7 +122,7 @@ class _NutriPulseStartState extends State<NutriPulseStart> {
                           if (!await confirm(
                             context,
                             '清除本机访问凭据？',
-                            '清除后需重新配对电脑服务。账本、健康记录与本机照片草稿保留。',
+                            '清除后需重新登录云端账号。账本、健康记录与本机照片草稿保留。',
                           )) {
                             return;
                           }
@@ -189,14 +189,6 @@ class HomeShell extends StatelessWidget {
             ),
           ],
         ),
-        actions: [
-          IconButton(
-            tooltip: '电脑连接设置',
-            onPressed: () => connectionSheet(context),
-            icon: const Icon(Icons.wifi_rounded, color: P.muted),
-          ),
-          const SizedBox(width: 8),
-        ],
       ),
       body: IndexedStack(
         index: app.tab,

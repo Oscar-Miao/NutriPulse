@@ -55,7 +55,7 @@ class _FitnessPageState extends State<FitnessPage> {
       revision: app.revision + filterRevision,
       errorBuilder: (error) => PageBody(
         children: [
-          title('今日训练', subtitle: '电脑服务未连接'),
+          title('今日训练', subtitle: '云端服务未连接'),
           Panel(
             child: Column(
               children: [Text(error.toString()), action('重新连接', app.refresh)],
@@ -257,7 +257,7 @@ class _FitnessPageState extends State<FitnessPage> {
                         contentPadding: EdgeInsets.zero,
                         title: Text(s.s('title')),
                         subtitle: Text(
-                          '${s['scheduled_date']} · ${s['status']}',
+                          '${s['scheduled_date']} · ${_sessionStatusLabel(s.s('status'))}',
                         ),
                         trailing:
                             s['scheduled_date'] == day &&
@@ -360,7 +360,7 @@ class _FitnessPageState extends State<FitnessPage> {
                   children: [
                     section(item.s('name')),
                     note(
-                      '${item['level']} · ${item['weeks']} 周 · 每周 ${item['days_per_week']} 天',
+                      '${_planLevelLabel(item.s('level'))} · ${item['weeks']} 周 · 每周 ${item['days_per_week']} 天',
                     ),
                     Text(item.s('description')),
                     if (item['profile_match'] != null) ...[
@@ -393,6 +393,22 @@ class _FitnessPageState extends State<FitnessPage> {
     );
   }
 }
+
+String _sessionStatusLabel(String status) => switch (status) {
+  'SCHEDULED' => '待完成',
+  'COMPLETED' => '已完成',
+  'PARTIAL' => '部分完成',
+  'SKIPPED' => '已跳过',
+  _ => status,
+};
+
+String _planLevelLabel(String level) => switch (level) {
+  'beginner' => '入门',
+  'intermediate' => '进阶',
+  'advanced' => '高阶',
+  'recovery' => '恢复',
+  _ => level,
+};
 
 Future<void> estimateSheet(BuildContext context) async {
   final app = AppScope.of(context);
@@ -662,7 +678,7 @@ Future<void> sessionSheet(BuildContext context, Json session) async {
           children: [
             title(
               session.s('title'),
-              subtitle: '${session['scheduled_date']} · ${session['status']}',
+              subtitle: '${session['scheduled_date']} · ${_sessionStatusLabel(session.s('status'))}',
             ),
             if (session['training_context'] != null) ...[
               note(session.obj('training_context').s('notice')),

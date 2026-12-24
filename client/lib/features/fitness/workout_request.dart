@@ -34,7 +34,7 @@ class WorkoutRequest {
         throw ApiException('个人数据清理状态已变化，请核对运动账本后再操作');
       }
       if (write.serverUrl != app.api.baseUrl) {
-        throw ApiException('此运动草稿属于 ${write.serverUrl}，请切回该电脑服务');
+        throw ApiException('此运动草稿属于 ${write.serverUrl}，请切回对应云端服务');
       }
     }
 
@@ -113,7 +113,7 @@ class WorkoutPendingBanner extends StatelessWidget {
                     if (await confirm(
                       context,
                       '清除本机运动待处理内容？',
-                      '内容无法读取。请求可能已在电脑保存，请先核对运动账本；清除只影响本机。',
+                      '内容无法读取。请求可能已在云端保存，请先核对运动账本；清除只影响本机。',
                     )) {
                       await app.device.write('pending_workout', null);
                       app.refresh();
@@ -162,7 +162,7 @@ class WorkoutPendingBanner extends StatelessWidget {
                         context,
                         '删除本机运动待处理内容？',
                         '${const JsonEncoder.withIndent('  ').convert(request.write.payload)}\n\n'
-                            '${request.prepared ? '请求可能已在电脑保存，请先核对账本。' : '草稿尚未发送。'}删除只影响本机待处理内容。',
+                            '${request.prepared ? '请求可能已在云端保存，请先核对账本。' : '草稿尚未发送。'}删除只影响本机待处理内容。',
                         label: '删除本机内容',
                       )) {
                         await app.device.write('pending_workout', null);

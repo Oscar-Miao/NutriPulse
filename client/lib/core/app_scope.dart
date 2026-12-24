@@ -64,7 +64,7 @@ class AppController extends ChangeNotifier {
           snapshotGeneration != generation ||
           deleting ||
           healthGeneration != healthRun) {
-        throw ApiException('电脑服务、隐私状态或同步启停已变化，未继续提交健康数据');
+        throw ApiException('云端服务、隐私状态或同步启停已变化，未继续提交健康数据');
       }
     }
 
@@ -197,7 +197,8 @@ class AppController extends ChangeNotifier {
         await device.clearLocal(category);
         if (category == 'all') {
           api.token = '';
-          api.baseUrl = 'http://10.0.2.2:8787';
+          api.baseUrl = 'https://nutripulse.dorachan.top';
+          onSignedOut?.call();
         }
         if (['fitness', 'profile', 'all'].contains(category)) {
           await device.revokeHealth();

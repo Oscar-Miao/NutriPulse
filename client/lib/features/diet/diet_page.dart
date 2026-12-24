@@ -36,7 +36,7 @@ class _DietPageState extends State<DietPage> {
       load: () => app.api.get('/nutrition/days/$day'),
       errorBuilder: (error) => PageBody(
         children: [
-          title('饮食日记', subtitle: '$day · 电脑服务未连接'),
+          title('饮食日记', subtitle: '$day · 云端服务未连接'),
           Panel(
             child: Column(
               children: [
@@ -57,7 +57,7 @@ class _DietPageState extends State<DietPage> {
           ),
           banner(
             '拍照识餐',
-            '联网 Agent 需要电脑服务在线',
+            '联网 Agent 需要云端服务在线',
             Icons.camera_alt_outlined,
             () => chooseScan(context, day),
           ),

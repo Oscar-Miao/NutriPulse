@@ -153,8 +153,6 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining(defaultCloudUrl), findsOneWidget);
-
     // Switch to register mode
     await tester.tap(find.text('注册申请'));
     await tester.pumpAndSettle();

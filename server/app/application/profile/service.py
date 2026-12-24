@@ -181,7 +181,9 @@ def _training_catalog(db) -> dict:
                 names.add(exercise_name(value.split('→', 1)[1]))
     for row in db.execute('''SELECT s.overrides_json FROM plan_session_instances s JOIN user_plan_enrollments e
                             ON e.id=s.enrollment_id WHERE e.user_id=?''', (current_user_id(),)):
-        names.update(exercise_name(value['replacement']) for value in json.loads(row[0]))
+        for value in json.loads(row[0] or '[]'):
+            if isinstance(value, dict) and value.get('replacement'):
+                names.add(exercise_name(value['replacement']))
     names.update(row[0] for row in db.execute('''SELECT DISTINCT s.exercise_name FROM exercise_sets s
         JOIN workout_sessions w ON w.id=s.session_id WHERE w.user_id=?''', (current_user_id(),)))
     return {'goals': TRAINING_GOALS, 'equipment': list(EQUIPMENT), 'exercises': sorted(names)}

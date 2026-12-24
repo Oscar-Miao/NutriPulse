@@ -192,6 +192,7 @@ class DecisionCardService:
         day: str | None = None,
         *,
         polish: bool = False,
+        refresh_pending: bool = False,
     ) -> dict | None:
         """取今天待处理的决策卡；没有则按三层记忆 + 规则 R1-R5 生成一张（当天最多 MAX_CARDS_PER_DAY 张）。"""
         day = valid_date(day or today())
@@ -207,6 +208,8 @@ class DecisionCardService:
         state = self.summary_provider(day)
         if not state["has_target"]:
             return None
+        if refresh_pending:
+            self.repository.delete_pending_for(current_user_id(), day)
         existing = self.repository.pending_for(current_user_id(), day)
         if existing is not None:
             return self._attach_trace(existing.to_view())

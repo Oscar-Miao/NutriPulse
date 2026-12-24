@@ -55,7 +55,7 @@ class NativeDevice implements HealthPlatformPort {
     if (value is! Map || value['url'] is! String || value['token'] is! String) {
       throw PlatformException(
         code: 'INVALID_LOCAL_SETTINGS',
-        message: '本机连接设置格式无效',
+        message: '本机配置格式无效',
       );
     }
     return object(value);

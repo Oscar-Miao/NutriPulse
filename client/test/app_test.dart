@@ -298,17 +298,16 @@ void main() {
       api.close();
     },
   );
-  testWidgets('connection editor remains reachable while server is offline', (
+  testWidgets('local computer connection controls are completely removed', (
     tester,
   ) async {
     final api = FixtureApi()..offline = true,
         app = AppController(FixtureApi()..offline = true, MemoryDevice());
     await tester.pumpWidget(NutriPulse(controller: app));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('电脑连接设置'));
-    await tester.pumpAndSettle();
-    expect(find.text('连接本地电脑'), findsOneWidget);
-    expect(find.text('服务地址'), findsOneWidget);
+    expect(find.byTooltip('电脑连接设置'), findsNothing);
+    expect(find.text('连接本地电脑'), findsNothing);
+    expect(find.text('本地电脑连接'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     app.api.close();

@@ -21,7 +21,7 @@ class ApiClient {
   final http.Client _client;
 
   ApiClient({
-    this.baseUrl = 'http://10.0.2.2:8787',
+    this.baseUrl = 'https://nutripulse.dorachan.top',
     this.token = '',
     http.Client? client,
   }) : _client = client ?? http.Client();
@@ -159,7 +159,7 @@ class ApiClient {
     String? key,
     String accept,
   ) async {
-    try {
+    Future<Uint8List> attempt(http.Client activeClient, Duration limit) async {
       final request = http.Request(method, Uri.parse('$baseUrl/api/v1$path'))
         ..followRedirects = false
         ..headers.addAll(
@@ -168,13 +168,9 @@ class ApiClient {
       if (data != null) {
         request.bodyBytes = utf8.encode(jsonEncode(data));
       }
-      final streamed = await _client
-          .send(request)
-          .timeout(const Duration(seconds: 70));
+      final streamed = await activeClient.send(request).timeout(limit);
       final chunks = <int>[];
-      await for (final chunk in streamed.stream.timeout(
-        const Duration(seconds: 70),
-      )) {
+      await for (final chunk in streamed.stream.timeout(limit)) {
         chunks.addAll(chunk);
         if (chunks.length > 10 * 1024 * 1024) {
           throw ApiException('响应超过 10 MB，已停止读取');
@@ -182,26 +178,58 @@ class ApiClient {
       }
       final result = Uint8List.fromList(chunks);
       if (streamed.statusCode >= 300) {
-        final body = object(jsonDecode(utf8.decode(result)));
+        Json body = {};
+        try {
+          body = object(jsonDecode(utf8.decode(result)));
+        } catch (_) {}
+        final msg = body.s('message').isNotEmpty
+            ? body.s('message')
+            : '云端服务暂时繁忙（HTTP ${streamed.statusCode}），请稍后重试';
         throw ApiException(
-          body.s('message'),
-          code: body.s('code'),
+          msg,
+          code: body.s('code').isNotEmpty ? body.s('code') : 'HTTP_${streamed.statusCode}',
           status: streamed.statusCode,
         );
       }
       return result;
+    }
+
+    final limit = Duration(seconds: method == 'GET' ? 25 : 70);
+    try {
+      return await attempt(_client, limit);
     } on TimeoutException catch (e) {
+      if (method == 'GET') {
+        final fresh = http.Client();
+        try {
+          return await attempt(fresh, limit);
+        } catch (_) {
+          // Fall through to timeout error below.
+        } finally {
+          fresh.close();
+        }
+      }
       throw ApiException('服务响应超时；保存请求可使用原内容重试', code: 'TIMEOUT', cause: e);
     } on http.ClientException catch (e) {
+      if (method == 'GET') {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        final fresh = http.Client();
+        try {
+          return await attempt(fresh, limit);
+        } catch (_) {
+          // Fall through to connection error below.
+        } finally {
+          fresh.close();
+        }
+      }
       throw ApiException(
-        '无法连接服务，请检查服务地址、网络或令牌配置',
+        '网络连接不稳定，请稍后重试',
         code: 'CONNECTION_ERROR',
         cause: e,
       );
     } catch (e) {
       if (e is ApiException) rethrow;
       throw ApiException(
-        '无法连接服务，请检查服务地址、网络或令牌配置',
+        '网络连接不稳定，请稍后重试',
         code: 'CONNECTION_ERROR',
         cause: e,
       );

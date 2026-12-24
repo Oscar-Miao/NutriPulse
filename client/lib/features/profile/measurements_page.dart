@@ -118,7 +118,7 @@ class _MeasurementsPageState extends State<MeasurementsPage> {
     });
     try {
       if (more && historyServer != server) {
-        throw ApiException('电脑服务已变化，请重新读取历史后再翻页', code: 'VERSION_CONFLICT');
+        throw ApiException('云端服务已变化，请重新读取历史后再翻页', code: 'VERSION_CONFLICT');
       }
       final cursor = more ? nextCursor : null;
       final response = await api.get(
@@ -133,7 +133,7 @@ class _MeasurementsPageState extends State<MeasurementsPage> {
           total = 0;
           nextCursor = historyVersion = historySnapshot = historyServer = null;
         });
-        throw ApiException('电脑服务或隐私清理状态已变化，请重新读取历史');
+        throw ApiException('云端服务或隐私清理状态已变化，请重新读取历史');
       }
       if (response['items'] is! List ||
           response['total'] is! int ||
@@ -304,7 +304,7 @@ class _MeasurementsPageState extends State<MeasurementsPage> {
     if (!await confirm(
       context,
       '放弃本次测量重试？',
-      '电脑服务可能已经保存。这里只清除本机待重试内容，请先核对下方历史，再决定是否重新保存。',
+      '云端服务可能已经保存。这里只清除本机待重试内容，请先核对下方历史，再决定是否重新保存。',
       label: '放弃重试',
     )) {
       return;
@@ -398,7 +398,7 @@ class _MeasurementsPageState extends State<MeasurementsPage> {
                       numberField('waist_cm', '腰围 cm（可留空）', 1, 300),
                       note('保存先只读比较相邻测量；触发提示时须核对并明确保存原值。录入比较不是医学异常判定。'),
                       if (pending != null) ...[
-                        note('原电脑 ${pending!.serverUrl}'),
+                        note('原服务端 ${pending!.serverUrl}'),
                         note('本次请求内容已锁定；重试沿用原时间、数值和请求键。'),
                         TextButton(
                           onPressed: saving ? null : abandon,

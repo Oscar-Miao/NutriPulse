@@ -201,7 +201,7 @@ class _AdminPageState extends State<AdminPage> {
                       color: Colors.white70,
                     ),
                     note(
-                      '电脑浏览器也可访问 ${app.api.baseUrl}/admin 进行网页端审批',
+                      '浏览器也可访问 ${app.api.baseUrl}/admin 进行网页端审批',
                       color: Colors.white60,
                     ),
                   ],

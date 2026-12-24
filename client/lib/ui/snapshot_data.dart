@@ -44,7 +44,7 @@ class SnapshotData<T> extends StatelessWidget {
         children: [
           if (snapshot.offline)
             MaterialBanner(
-              content: Text('电脑服务未连接 · 只读缓存\n缓存时间 ${snapshot.savedAt}（UTC）'),
+              content: Text('云端服务未连接 · 只读缓存\n缓存时间 ${snapshot.savedAt}（UTC）'),
               leading: const Icon(Icons.cloud_off_outlined),
               actions: [
                 TextButton(onPressed: app.refresh, child: const Text('重新连接')),

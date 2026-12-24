@@ -70,7 +70,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
           });
         }
       } on PlatformException catch (e) {
-        if (mounted) setState(() => localError = '电脑设置已读取，本机照片策略未同步：$e');
+        if (mounted) setState(() => localError = '云端设置已读取，本机照片策略未同步：$e');
       }
     } on Exception catch (e) {
       if (mounted) setState(() => error = e.toString());
@@ -85,7 +85,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
         !await confirm(
           context,
           '允许联网 AI 共享？',
-          '识餐照片、你输入的对话，以及生成建议所需的营养预算、偏好和过敏限制会发送到电脑配置的第三方网关。'
+          '识餐照片、你输入的对话，以及生成建议所需的营养预算、偏好和过敏限制会发送到云端配置的第三方大模型接口。'
               '服务不会主动发送昵称或完整身体档案。请勿在对话中输入身份信息；已发送内容无法撤回。',
           label: '允许共享',
         )) {
@@ -122,7 +122,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
       try {
         await app.device.setPhotoRetention(photoDays);
       } on PlatformException catch (e) {
-        throw ApiException('电脑端设置已保存，本机照片策略同步失败，请重新读取设置', cause: e);
+        throw ApiException('云端设置已保存，本机照片策略同步失败，请重新读取设置', cause: e);
       }
       final info = await app.device.photoPolicy();
       if (mounted) {
@@ -163,7 +163,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
                         : (value) => setState(() => sharing = value),
                   ),
                   note('关闭共享会终止本地在途连接；第三方是否停止计算和删除已接收数据，取决于其服务。'),
-                  note('保存新的隐私策略会结束电脑端当前 AI 任务，需要时请重新生成。'),
+                  note('保存新的隐私策略会结束云端当前 AI 任务，需要时请重新生成。'),
                   DropdownButtonFormField<int>(
                     initialValue: chatDays,
                     key: ValueKey('chat-$chatDays'),
@@ -177,7 +177,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
                         ? null
                         : (value) => setState(() => chatDays = value!),
                   ),
-                  note('不保存时仅在当前电脑进程内暂存决策上下文，退出或确认后清除；闲置 30 分钟后失效。'),
+                  note('不保存时仅在当前云端会话进程内暂存决策上下文，退出或确认后清除；闲置 30 分钟后失效。'),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<int>(
                     initialValue: photoDays,
@@ -192,7 +192,7 @@ class _PrivacyPageState extends State<PrivacyPage> {
                         ? null
                         : (value) => setState(() => photoDays = value!),
                   ),
-                  note('电脑端不保存原图。本机草稿需你主动保存，使用加密存储；后台清理由系统调度，读取前也会检查到期。'),
+                  note('云端不保存原图。本机草稿需你主动保存，使用加密存储；后台清理由系统调度，读取前也会检查到期。'),
                   note(
                     'Agent 审计保留 ${saved!['audit_retention_days']} 天；诊断报告长期保留，可分类清空。',
                   ),

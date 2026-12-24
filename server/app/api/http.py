@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import ipaddress
 import os
 import re
 import secrets
@@ -39,7 +38,6 @@ from app.infrastructure.llm.cache import CacheRepository
 from app.infrastructure.db.database import connect, migrate, transaction
 from app.infrastructure.db.seed import seed
 from app.infrastructure.content.feed import refresh_feed, public_articles
-from app.infrastructure.auth.pairing import PairingManager
 from app.workers.scheduler import start_backup_worker, start_feed_worker, start_retention_worker
 from app.workers.outbox import start_outbox_worker
 from app.workers.agent_tasks import AgentTasks, get_task
@@ -137,17 +135,14 @@ class Handler(BaseHTTPRequestHandler):
                 if admin_only and session["role"] != "admin":
                     raise ApiError("FORBIDDEN", "此操作仅限管理员执行", 403)
                 return session["user_id"]
-        # 2. Check server-side administrator token & device pairing token (bound to DEFAULT_USER_ID).
+        # 2. Check server-side administrator bearer token (bound to DEFAULT_USER_ID).
         if not token:
             if authorization:
                 raise ApiError("UNAUTHORIZED", "登录状态已失效，请重新登录", 401)
             return DEFAULT_USER_ID
         if secrets.compare_digest(authorization, f"Bearer {token}"):
             return DEFAULT_USER_ID
-        pairing = getattr(self.server, "pairing", None)
-        if not admin_only and pairing is not None and pairing.authorizes(authorization):
-            return DEFAULT_USER_ID
-        raise ApiError("UNAUTHORIZED", "访问凭据无效或已过期，请重新登录或配对", 401)
+        raise ApiError("UNAUTHORIZED", "访问凭据无效或已过期，请重新登录", 401)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -188,14 +183,13 @@ class Handler(BaseHTTPRequestHandler):
                 status = 200
                 return
             public_post = method == "POST" and path in (
-                "/api/v1/auth/pair",
                 "/api/v1/auth/register",
                 "/api/v1/auth/login",
             )
             active_user_id = DEFAULT_USER_ID
             if path not in ("/health", "/api/v1/health") and not public_post:
                 active_user_id = self._authorized(
-                    admin_only=path == "/api/v1/auth/pair-code" or path.startswith("/api/v1/admin/")
+                    admin_only=path.startswith("/api/v1/admin/")
                 )
             body = self._body() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
             with user_scope(active_user_id):
@@ -281,19 +275,6 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/v1/"):
             raise ApiError("NOT_FOUND", "接口不存在", 404)
         path = path[len("/api/v1"):]
-        if method == "POST" and path == "/auth/pair":
-            cfg = self._config()
-            if not cfg.is_cloud and not ipaddress.ip_address(self.client_address[0]).is_private:
-                raise ApiError("PAIRING_FORBIDDEN", "仅允许私有网络设备配对", 403)
-            pairing = getattr(self.server, "pairing", None)
-            if pairing is None:
-                raise ApiError("PAIRING_UNAVAILABLE", "此服务未启用配对", 503)
-            return pairing.redeem(body.get("code")), 201
-        if method == "POST" and path == "/auth/pair-code":
-            pairing = getattr(self.server, "pairing", None)
-            if pairing is None:
-                raise ApiError("PAIRING_UNAVAILABLE", "此服务未启用配对", 503)
-            return pairing.issue_code(), 201
         if method == "POST" and path == "/auth/register":
             return auth_service.register(body), 201
         if method == "POST" and path == "/auth/login":
@@ -387,9 +368,8 @@ class Handler(BaseHTTPRequestHandler):
             result = privacy.delete_data(body.get("category"), body.get("confirmation_phrase"),
                                          before_delete=self.server.agent_tasks.cancel_all)
             if body.get("category") == "all":
-                pairing = getattr(self.server, "pairing", None)
-                if pairing is not None:
-                    pairing.revoke_all()
+                with transaction() as db:
+                    db.execute("DELETE FROM user_sessions WHERE user_id = ?", (current_user_id(),))
             return result, 200
         if method == "GET" and path == "/foods":
             return nutrition.list_foods(query.get("q", "")), 200
@@ -508,7 +488,11 @@ class Handler(BaseHTTPRequestHandler):
             return {"checkin": memory_manager.get_checkin(day), "allowed_tags": list(ALLOWED_CHECKIN_TAGS)}, 200
         if method == "POST" and path == "/checkins/today":
             checkin = memory_manager.submit_checkin(body, body.get("local_date"))
-            card = decision_cards.today_card("checkin_saved", checkin["local_date"])
+            card = decision_cards.today_card(
+                "checkin_saved",
+                checkin["local_date"],
+                refresh_pending=True,
+            )
             return {"checkin": checkin, "card": card}, 201
         if method == "GET" and path == "/memories":
             limit = int(query.get("limit", "20")) if str(query.get("limit", "20")).isdigit() else 20
@@ -627,8 +611,6 @@ def serve():
     migrate()
     seed()
     server = NutriPulseServer((config.host, config.port), config=config)
-    server.pairing = PairingManager()
-    pair_code = server.pairing.issue_code()
     start_feed_worker()
     start_backup_worker()
     retention_stop = start_retention_worker()
@@ -636,7 +618,6 @@ def serve():
     print(f"NutriPulse listening on http://{config.host}:{config.port} (mode={config.mode})", flush=True)
     if config.public_url:
         print(f"Public HTTPS endpoint: {config.public_url}", flush=True)
-    print(f"One-time pairing code (10 minutes): {pair_code['code']}", flush=True)
     try:
         server.serve_forever()
     finally:

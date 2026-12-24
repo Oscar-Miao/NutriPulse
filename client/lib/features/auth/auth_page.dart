@@ -27,12 +27,12 @@ class AuthPage extends StatefulWidget {
 
 class _AuthPageState extends State<AuthPage> {
   bool _registerMode = false;
-  bool _showServer = false;
+  bool _obscurePassword = true;
   bool _busy = false;
   String? _bannerError;
   String? _bannerSuccess;
 
-  late final TextEditingController _urlCtrl;
+  late final String _baseUrl;
   final _userCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _nickCtrl = TextEditingController();
@@ -41,18 +41,15 @@ class _AuthPageState extends State<AuthPage> {
   @override
   void initState() {
     super.initState();
-    final initial = widget.initialUrl.trim();
-    // Default new/unauthenticated clients to the cloud HTTPS endpoint.
-    final resolved =
-        (initial.isEmpty || initial == 'http://10.0.2.2:8787')
+    final initial = widget.initialUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    _baseUrl =
+        (initial.isEmpty || initial.startsWith('http://10.0.2.2'))
             ? defaultCloudUrl
             : initial;
-    _urlCtrl = TextEditingController(text: resolved);
   }
 
   @override
   void dispose() {
-    _urlCtrl.dispose();
     _userCtrl.dispose();
     _passCtrl.dispose();
     _nickCtrl.dispose();
@@ -60,14 +57,7 @@ class _AuthPageState extends State<AuthPage> {
     super.dispose();
   }
 
-  String _normalizedUrl() {
-    var u = _urlCtrl.text.trim();
-    if (u.isEmpty) u = defaultCloudUrl;
-    while (u.endsWith('/')) {
-      u = u.substring(0, u.length - 1);
-    }
-    return u;
-  }
+  String _normalizedUrl() => _baseUrl;
 
   Future<void> _submit() async {
     final username = _userCtrl.text.trim();
@@ -184,14 +174,25 @@ class _AuthPageState extends State<AuthPage> {
                     ],
                     TextField(
                       controller: _passCtrl,
-                      obscureText: true,
+                      obscureText: _obscurePassword,
                       textInputAction: _registerMode
                           ? TextInputAction.next
                           : TextInputAction.done,
                       onSubmitted: (_) => _registerMode ? null : _submit(),
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: '密码',
                         hintText: '至少 6 位',
+                        suffixIcon: IconButton(
+                          tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
+                          onPressed: () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
+                          icon: Icon(
+                            _obscurePassword
+                                ? Icons.visibility_off_outlined
+                                : Icons.visibility_outlined,
+                          ),
+                        ),
                       ),
                     ),
                     if (_registerMode) ...[
@@ -254,27 +255,6 @@ class _AuthPageState extends State<AuthPage> {
                   ],
                 ),
               ),
-              TextButton.icon(
-                onPressed: () => setState(() => _showServer = !_showServer),
-                icon: Icon(
-                  _showServer ? Icons.expand_less : Icons.dns_outlined,
-                  size: 18,
-                ),
-                label: Text(
-                  _showServer ? '收起服务器地址' : '云端服务：${_normalizedUrl()}',
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (_showServer)
-                Panel(
-                  child: TextField(
-                    controller: _urlCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '后端服务地址',
-                      hintText: defaultCloudUrl,
-                    ),
-                  ),
-                ),
             ],
           ),
         ),

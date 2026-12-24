@@ -141,7 +141,7 @@ class _ScanPageState extends State<ScanPage> {
             !await confirm(
               context,
               '未能确认取消',
-              '$e\n电脑端任务最多运行 60 秒。离开后照片不会自动保存，仍然离开？',
+              '$e\n云端任务最多运行 60 秒。离开后照片不会自动保存，仍然离开？',
               label: '离开',
             )) {
           return;
@@ -186,7 +186,7 @@ class _ScanPageState extends State<ScanPage> {
             ),
             const SizedBox(height: 18),
             if (busy) const LinearProgressIndicator(color: P.green),
-            if (busy) note('本地电脑正在调用联网多模态 Agent，结果返回后请人工核对。'),
+            if (busy) note('云端正在调用联网多模态 Agent，结果返回后请人工核对。'),
             if (taskStatus != null)
               note(agentStatusLabels[taskStatus] ?? taskStatus!),
             if (call != null && !call!.terminal)

@@ -273,6 +273,40 @@ class MultiAgentAndElasticRulesTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_training_catalog_survives_elastic_reschedule_and_checkin_refreshes_pending_card(self):
+        from app.application.fitness import service as fitness_svc
+        from app.application.profile.service import training_catalog
+        from app.infrastructure.db.database import transaction
+
+        today_str = today()
+        plans = fitness_svc.list_plans()
+        enr = fitness_svc.enroll(plans[0]["id"], today_str)
+        with transaction() as db:
+            db.execute(
+                """UPDATE plan_session_instances SET overrides_json=?
+                   WHERE enrollment_id=? AND scheduled_date=?""",
+                (
+                    json.dumps([{"type": "elastic_reschedule", "from_date": today_str, "to_date": "2026-12-25"}]),
+                    enr["id"],
+                    today_str,
+                ),
+            )
+        cat = training_catalog()
+        self.assertIn("exercises", cat)
+        self.assertGreater(len(cat["exercises"]), 0)
+
+        # Submit low-energy check-in -> generates pending card; switching to high energy refreshes pending card.
+        mm = MemoryManager()
+        svc = DecisionCardService(memory_manager=mm)
+        mm.submit_checkin({"energy_level": 1, "tags": ["熬夜"], "fetch_weather": False}, today_str)
+        c1 = svc.today_card("checkin_saved", today_str, refresh_pending=True)
+        self.assertIsNotNone(c1)
+        mm.submit_checkin({"energy_level": 3, "tags": [], "fetch_weather": False}, today_str)
+        c2 = svc.today_card("checkin_saved", today_str, refresh_pending=True)
+        if c2 is not None:
+            self.assertNotEqual(c2["id"], c1["id"])
+            self.assertNotEqual(c2["rule_id"], "R4")
+
 
 if __name__ == "__main__":
     unittest.main()

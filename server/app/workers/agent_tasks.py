@@ -51,7 +51,7 @@ class AgentTasks:
                 WHERE status='PROCESSING' AND id IN (SELECT resource_id FROM agent_tasks
                 WHERE status IN ('QUEUED','PROCESSING') AND kind='food_vision')""")
             db.execute("""UPDATE agent_tasks SET status='FAILED',error_code='SERVER_RESTARTED',
-                error_message='电脑服务已重启，请重试',finished_at=? WHERE status IN ('QUEUED','PROCESSING')""",
+                error_message='云端服务已重启，请重试',finished_at=? WHERE status IN ('QUEUED','PROCESSING')""",
                        (utc_now(),))
 
     def start(self, data: dict, key: str | None) -> dict:

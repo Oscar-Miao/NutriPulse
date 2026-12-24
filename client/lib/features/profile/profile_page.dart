@@ -149,11 +149,11 @@ class ProfilePage extends StatelessWidget {
                   ),
                   note(
                     p['activity_profile_source'] == 'user_reported'
-                        ? '自填活动画像 · 更新 ${p['activity_profile_updated_at']} · 版本 ${p['activity_profile_version']}；并非设备验证。'
+                        ? '自填活动画像 · 更新 ${_fmtTimestamp(p['activity_profile_updated_at'])} · 版本 ${p['activity_profile_version']}；并非设备验证。'
                         : '活动画像来源未核实；既有活动等级不代表职业或步数已确认。',
                   ),
                   note(
-                    '腰围 ${m['waist_cm'] ?? '未记录'} cm · 测量 ${m['measured_at'] ?? '未记录'}',
+                    '腰围 ${m['waist_cm'] ?? '未记录'} cm · 测量 ${_fmtTimestamp(m['measured_at'])}',
                   ),
                   if (data['measurement_time_status'] == 'unknown')
                     note(
@@ -424,7 +424,7 @@ class ProfilePage extends StatelessWidget {
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.psychology_outlined, color: P.green),
                     title: const Text('Agent 长期记忆与评测指标'),
-                    subtitle: Text(app.device.platformLabel),
+                    subtitle: const Text('查看三层记忆档案与智能体评测指标'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.push(
                       context,
@@ -435,6 +435,7 @@ class ProfilePage extends StatelessWidget {
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.watch_outlined, color: P.cyan),
                     title: const Text('运动设备与同步'),
+                    subtitle: Text(app.device.platformLabel),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.push(
                       context,
@@ -451,14 +452,6 @@ class ProfilePage extends StatelessWidget {
                       MaterialPageRoute(builder: (_) => const PrivacyPage()),
                     ),
                   ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.wifi, color: P.green),
-                    title: const Text('本地电脑连接'),
-                    subtitle: Text(app.api.baseUrl),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => connectionSheet(context),
-                  ),
                 ],
               ),
             ),
@@ -467,6 +460,17 @@ class ProfilePage extends StatelessWidget {
       },
     );
   }
+}
+
+String _fmtTimestamp(dynamic raw) {
+  if (raw == null) return '未记录';
+  final text = raw.toString().trim();
+  if (text.isEmpty) return '未记录';
+  final parsed = DateTime.tryParse(text);
+  if (parsed == null) return text;
+  final local = parsed.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
 }
 
 void validateActivityContext(Json profile) {
@@ -483,7 +487,7 @@ void validateActivityContext(Json profile) {
               steps != steps.roundToDouble() ||
               steps < 0 ||
               steps > 1000000)) {
-    throw ApiException('活动画像响应无效，请检查电脑服务版本或数据', code: 'INVALID_RESPONSE');
+    throw ApiException('活动画像响应无效，请检查云端服务版本或数据', code: 'INVALID_RESPONSE');
   }
 }
 
@@ -502,7 +506,7 @@ Json validateHeightReview(Json data) {
               !height.isFinite ||
               height < 100 ||
               height > 230)) {
-    throw ApiException('身高复核规则或原值无效，请检查电脑服务版本及资料', code: 'INVALID_RESPONSE');
+    throw ApiException('身高复核规则或原值无效，请检查云端服务版本及资料', code: 'INVALID_RESPONSE');
   }
   return rule;
 }
@@ -787,59 +791,6 @@ Future<void> trainingSheet(BuildContext context, Json data) async {
   );
 }
 
-Future<void> connectionSheet(BuildContext context) async {
-  final app = AppScope.of(context);
-  await editSheet(
-    context,
-    '连接本地电脑',
-    [
-      Field('url', '服务地址', value: app.api.baseUrl, required: true),
-      const Field('code', '一次性配对码（模拟器直连可留空）'),
-      const Field('token', '手动访问令牌（可留空）', obscure: true),
-    ],
-    (body) async {
-      final url = (body['url'] as String).replaceAll(RegExp(r'/+$'), '');
-      if (!safeServerUrl(url)) {
-        throw ApiException('地址须为 HTTPS 或本机 / 局域网 HTTP，不能带路径、账号或参数');
-      }
-      var token =
-          body['token'] as String? ??
-          (url == app.api.baseUrl ? app.api.token : '');
-      if (body['code'] != null) {
-        final pairing = ApiClient(baseUrl: url);
-        try {
-          final response = await pairing.post('/auth/pair', {
-            'code': body['code'],
-          });
-          token = response.s('access_token');
-          if (token.isEmpty) throw ApiException('配对响应缺少访问凭据');
-        } finally {
-          pairing.close();
-        }
-      }
-      await app.device.configure(url, token);
-      app.api.baseUrl = url;
-      app.api.token = token;
-      app.refresh();
-    },
-    introduction: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        note('模拟器：10.0.2.2:8787；真机：电脑局域网地址。先在电脑运行 server/run.py。'),
-        TextButton(
-          onPressed: () => runTask(context, () async {
-            await app.device.configure(app.api.baseUrl, '');
-            app.api.token = '';
-            app.refresh();
-            if (context.mounted) message(context, '本机凭据已清除');
-          }),
-          child: const Text('清除已保存的访问凭据'),
-        ),
-      ],
-    ),
-  );
-}
-
 class DevicesPage extends StatelessWidget {
   const DevicesPage({super.key});
   @override
@@ -872,7 +823,7 @@ class DevicesPage extends StatelessWidget {
                         children: [
                           note(
                             pending.hasError
-                                ? '本机身体同步页无法读取，请核对电脑进度后清除。'
+                                ? '本机身体同步页无法读取，请核对云端进度后清除。'
                                 : '存在未确认的身体同步页；继续同步会沿用原内容和请求键。',
                           ),
                           TextButton(
@@ -881,7 +832,7 @@ class DevicesPage extends StatelessWidget {
                               if (await confirm(
                                 context,
                                 '清除本机待处理同步页？',
-                                '该页可能已在电脑保存。清除仅影响本机；之后从电脑保存的进度重新读取，不删除健康历史。',
+                                '该页可能已在云端保存。清除仅影响本机；之后从云端保存的进度重新读取，不删除健康历史。',
                               )) {
                                 await app.device.write(
                                   'pending_body_sync',

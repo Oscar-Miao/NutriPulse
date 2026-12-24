@@ -171,7 +171,10 @@ class _StrengthEditorState extends State<StrengthEditor> {
               ),
               input(minutes, '实际训练分钟', 1, 1440),
               input(kcal, '消耗 kcal（可空；无体重时须填写）', 0, 10000, optional: true),
-              RestTimer(clock: rest, device: AppScope.of(context).device),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: RestTimer(clock: rest, device: AppScope.of(context).device),
+              ),
               note('重量留空表示自重；计时组填写秒数，不计入重量×次数容量。'),
               Expanded(
                 child: ListView(
@@ -220,7 +223,7 @@ class _StrengthEditorState extends State<StrengthEditor> {
                                 Expanded(
                                   child: input(
                                     sets[i].weight,
-                                    '重量 kg（自重留空）',
+                                    '重量 kg（选填）',
                                     0,
                                     1000,
                                     optional: true,

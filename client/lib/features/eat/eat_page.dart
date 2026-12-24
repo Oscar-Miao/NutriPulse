@@ -215,7 +215,19 @@ class _EatPageState extends State<EatPage> {
               if (busy) const LinearProgressIndicator(color: P.green),
               if (error != null)
                 Panel(
-                  child: Text(error!, style: const TextStyle(color: P.red)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(error!, style: const TextStyle(color: P.red)),
+                      if (error!.contains('个人页') || error!.contains('适用范围')) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton(
+                          onPressed: () => app.navigate(4),
+                          child: const Text('前往「我的」完善目标设置'),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
               section('适合你的方案'),
               if (recommendations == null && !busy)
@@ -225,7 +237,7 @@ class _EatPageState extends State<EatPage> {
                   recommendations!.obj('session')['constraint_version'] ==
                           'agent-v1'
                       ? '联网 Agent 解释 · 服务器按规则排序'
-                      : '本地规则推荐 · 来源由电脑服务提供',
+                      : '本地规则推荐 · 来源由云端服务提供',
                 ),
                 if (recommendations!.rows('items').isEmpty)
                   Panel(child: note('当前限制条件下没有匹配的安全候选，请调整偏好或手工记录。')),
@@ -237,20 +249,8 @@ class _EatPageState extends State<EatPage> {
                     reload: () => recommend(),
                   ),
               ],
-              const SizedBox(height: 55),
+              const SizedBox(height: 24),
             ],
-          ),
-        ),
-        Positioned(
-          right: 20,
-          bottom: 20,
-          child: FloatingActionButton(
-            tooltip: '召唤 AI 饮食顾问',
-            heroTag: 'chat',
-            onPressed: () => runTask(context, () => openChat(context)),
-            backgroundColor: P.green,
-            foregroundColor: Colors.white,
-            child: const Icon(Icons.auto_awesome),
           ),
         ),
       ],

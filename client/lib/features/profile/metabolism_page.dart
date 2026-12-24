@@ -65,7 +65,7 @@ class _MetabolismPageState extends State<MetabolismPage> {
         settings['version'] is! String ||
         !['activity', 'trend'].contains(settings['tdee_method']) ||
         !eligibilityLabels.containsKey(settings['target_eligibility'])) {
-      throw ApiException('电脑服务未返回有效的代谢设置', code: 'INVALID_RESPONSE');
+      throw ApiException('云端服务未返回有效的代谢设置', code: 'INVALID_RESPONSE');
     }
     final values = {
       'manual_bmr_kcal': settings['manual_bmr_kcal'],
@@ -76,7 +76,7 @@ class _MetabolismPageState extends State<MetabolismPage> {
         .obj('locked_fields')
         .keys
         .any((key) => !targetLabels.containsKey(key))) {
-      throw ApiException('电脑服务返回了当前客户端不支持的锁定字段', code: 'INVALID_RESPONSE');
+      throw ApiException('云端服务返回了当前客户端不支持的锁定字段', code: 'INVALID_RESPONSE');
     }
     for (final value in values.values) {
       if (value != null && value is! num) {
@@ -154,7 +154,7 @@ class _MetabolismPageState extends State<MetabolismPage> {
           proposal['inputs'] is! Map ||
           proposal['proposed_target'] != null &&
               proposal['proposed_target'] is! Map) {
-        throw ApiException('电脑服务未返回有效的目标预览', code: 'INVALID_RESPONSE');
+        throw ApiException('云端服务未返回有效的目标预览', code: 'INVALID_RESPONSE');
       }
       if (proposal['can_save'] != true) {
         throw ApiException(

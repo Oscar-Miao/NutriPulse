@@ -66,7 +66,7 @@ void main() {
     final write = PendingWrite(
       '/meals',
       payload,
-      serverUrl: 'http://10.0.2.2:8787',
+      serverUrl: 'https://nutripulse.dorachan.top',
     );
     (payload['items'] as List).first['kcal'] = 999;
     final restored = PendingWrite.fromJson(write.toJson()),

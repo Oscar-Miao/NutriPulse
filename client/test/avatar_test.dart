@@ -238,7 +238,7 @@ void main() {
       await clickAvatar(tester, '保存本次头像操作');
       await tester.tap(find.text('保存头像'));
       await settleAvatar(tester);
-      expect(find.textContaining('电脑端操作已完成'), findsOneWidget);
+      expect(find.textContaining('云端操作已完成'), findsOneWidget);
       expect(device.values['pending_avatar'], isNotNull);
       expect(
         tester
