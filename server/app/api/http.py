@@ -39,6 +39,7 @@ from app.workers.scheduler import start_backup_worker, start_feed_worker, start_
 from app.workers.outbox import start_outbox_worker
 from app.workers.agent_tasks import AgentTasks, get_task
 from app.infrastructure.agent.operation import ACTIVE
+from app.config import ServerConfig
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure, record_request, recent_requests
 from app.shared.util import new_id, today
@@ -50,12 +51,25 @@ decision_cards = DecisionCardService()
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "NutriPulse/0.1"
+    server_version = "NutriPulse/2.0"
 
     def log_message(self, format, *args):
         # The default format includes URL query strings, which can contain
         # health data. Keep the transport log limited to method and status.
         pass
+
+    def _config(self) -> ServerConfig:
+        cfg = getattr(self.server, "config", None)
+        return cfg if isinstance(cfg, ServerConfig) else ServerConfig.from_env()
+
+    def _send_cors_headers(self):
+        allow_origin = self._config().cors_allow_origin(self.headers.get("Origin"))
+        if allow_origin:
+            self.send_header("Access-Control-Allow-Origin", allow_origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
+            self.send_header("Access-Control-Expose-Headers", "X-Request-Id, Content-Disposition")
 
     def _send(self, status: int, data: dict | list, request_id: str):
         body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -64,6 +78,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Request-Id", request_id)
         self.send_header("Cache-Control", "no-store")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -75,6 +90,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Request-Id", request_id)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -120,6 +136,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self._dispatch("DELETE")
+
+    def do_OPTIONS(self):
+        request_id = new_id()
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("X-Request-Id", request_id)
+        self.send_header("Access-Control-Max-Age", "600")
+        self._send_cors_headers()
+        self.end_headers()
 
     def _dispatch(self, method: str):
         request_id = new_id()
@@ -176,6 +200,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Request-Id', request_id)
         self.send_header('X-Accel-Buffering', 'no')
         self.send_header('Connection', 'close')
+        self._send_cors_headers()
         self.end_headers()
         self.close_connection = True
         self.connection.settimeout(10)
@@ -212,12 +237,14 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path in ("/health", "/api/v1/health"):
             with connect() as db:
                 db.execute("SELECT 1").fetchone()
-            return {"status": "ok", "database": "ok"}, 200
+            cfg = self._config()
+            return {"status": "ok", "database": "ok", "mode": cfg.mode, "version": "2.0.0"}, 200
         if not path.startswith("/api/v1/"):
             raise ApiError("NOT_FOUND", "接口不存在", 404)
         path = path[len("/api/v1"):]
         if method == "POST" and path == "/auth/pair":
-            if not ipaddress.ip_address(self.client_address[0]).is_private:
+            cfg = self._config()
+            if not cfg.is_cloud and not ipaddress.ip_address(self.client_address[0]).is_private:
                 raise ApiError("PAIRING_FORBIDDEN", "仅允许私有网络设备配对", 403)
             pairing = getattr(self.server, "pairing", None)
             if pairing is None:
@@ -486,8 +513,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class NutriPulseServer(ThreadingHTTPServer):
-    def __init__(self, address, handler=Handler):
+    def __init__(self, address, handler=Handler, config: ServerConfig | None = None):
         super().__init__(address, handler)
+        self.config = config or ServerConfig.from_env()
         self.agent_tasks = AgentTasks()
         self.agent_tasks.recover()
         data_policy.cleanup_expired()
@@ -500,32 +528,20 @@ class NutriPulseServer(ThreadingHTTPServer):
 
 
 def serve():
-    host = os.environ.get("NUTRIPULSE_HOST", "127.0.0.1")
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            raise RuntimeError("LAN mode requires an explicit private interface address")
-        trusted = (address.version == 4 and any(address in ipaddress.ip_network(network) for network in
-                   ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))) or (
-                   address.version == 6 and address in ipaddress.ip_network("fc00::/7"))
-        if not trusted:
-            raise RuntimeError("LAN mode requires an explicit private interface address")
-    if host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("NUTRIPULSE_API_TOKEN"):
-        raise RuntimeError("LAN mode requires NUTRIPULSE_API_TOKEN")
-    if host not in ("127.0.0.1", "localhost", "::1") and len(os.environ["NUTRIPULSE_API_TOKEN"]) < 24:
-        raise RuntimeError("LAN mode requires a random administrator token of at least 24 characters")
+    config = ServerConfig.from_env()
+    config.validate()
     migrate()
     seed()
-    port = int(os.environ.get("NUTRIPULSE_PORT", "8787"))
-    server = NutriPulseServer((host, port))
+    server = NutriPulseServer((config.host, config.port), config=config)
     server.pairing = PairingManager()
     pair_code = server.pairing.issue_code()
     start_feed_worker()
     start_backup_worker()
     retention_stop = start_retention_worker()
     outbox_stop, outbox_thread = start_outbox_worker()
-    print(f"NutriPulse listening on http://{host}:{port}", flush=True)
+    print(f"NutriPulse listening on http://{config.host}:{config.port} (mode={config.mode})", flush=True)
+    if config.public_url:
+        print(f"Public HTTPS endpoint: {config.public_url}", flush=True)
     print(f"One-time pairing code (10 minutes): {pair_code['code']}", flush=True)
     try:
         server.serve_forever()
