@@ -12,12 +12,12 @@ from app.infrastructure.db.database import connect, transaction
 from app.infrastructure.files.image_upload import clean_upload_image
 from app.shared.errors import ApiError, require
 from app.shared.resource_version import expected_version, resource_version
-from app.shared.util import USER_ID, as_json, utc_now
+from app.shared.util import current_user_id, as_json, utc_now
 
 
 def metadata(db) -> dict:
     row = dict(db.execute('''SELECT image_sha256,mime_type,width,height,revision,updated_at
-        FROM profile_avatars WHERE user_id=?''', (USER_ID,)).fetchone())
+        FROM profile_avatars WHERE user_id=?''', (current_user_id(),)).fetchone())
     row['version'] = resource_version(db, row.pop('revision'))
     row['has_image'] = row['image_sha256'] is not None
     return row
@@ -25,7 +25,7 @@ def metadata(db) -> dict:
 
 def _current(db) -> dict:
     return metadata(db) | {'image_base64': db.execute(
-        'SELECT image_base64 FROM profile_avatars WHERE user_id=?', (USER_ID,)).fetchone()[0]}
+        'SELECT image_base64 FROM profile_avatars WHERE user_id=?', (current_user_id(),)).fetchone()[0]}
 
 
 def get() -> dict:
@@ -59,12 +59,12 @@ def update(data: dict, request_key: str | None) -> dict:
         encoded, mime = base64.b64encode(image).decode('ascii'), 'image/jpeg'
     input_hash = hashlib.sha256(as_json({'version': version, 'image_sha256': digest}).encode()).hexdigest()
     with POLICY_LOCK, transaction() as db:
-        row = db.execute('SELECT revision,image_sha256 FROM profile_avatars WHERE user_id=?', (USER_ID,)).fetchone()
+        row = db.execute('SELECT revision,image_sha256 FROM profile_avatars WHERE user_id=?', (current_user_id(),)).fetchone()
         current_version = resource_version(db, row['revision'])
         if version.split(':')[0] != current_version.split(':')[0]:
             raise ApiError('VERSION_CONFLICT', '个人数据或隐私设置已变化，请重新读取头像', 409)
         prior = db.execute('''SELECT input_hash,applied_revision FROM avatar_update_requests
-            WHERE user_id=? AND request_key=?''', (USER_ID, request_key)).fetchone()
+            WHERE user_id=? AND request_key=?''', (current_user_id(), request_key)).fetchone()
         if prior is not None:
             if prior['input_hash'] != input_hash:
                 raise ApiError('VERSION_CONFLICT', '同一头像请求键不能用于不同内容或版本', 409)
@@ -79,10 +79,10 @@ def update(data: dict, request_key: str | None) -> dict:
                 before = _profile_state(db)
                 revision += 1
                 db.execute('''UPDATE profile_avatars SET image_base64=?,image_sha256=?,mime_type=?,width=?,height=?,
-                    revision=?,updated_at=? WHERE user_id=?''', (encoded, digest, mime, width, height, revision, utc_now(), USER_ID))
+                    revision=?,updated_at=? WHERE user_id=?''', (encoded, digest, mime, width, height, revision, utc_now(), current_user_id()))
                 provenance.record_changes(db, before, _profile_state(db), ('avatar.image_sha256',), 'manual')
             db.execute('''INSERT INTO avatar_update_requests(user_id,request_key,input_hash,applied_revision,completed_at)
-                VALUES (?,?,?,?,?)''', (USER_ID, request_key, input_hash, revision, utc_now()))
+                VALUES (?,?,?,?,?)''', (current_user_id(), request_key, input_hash, revision, utc_now()))
         current = _current(db)
         return {'applied_revision': revision, 'current': current,
                 'superseded': current['version'] != resource_version(db, revision)}

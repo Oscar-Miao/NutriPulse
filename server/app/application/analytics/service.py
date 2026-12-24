@@ -15,12 +15,12 @@ from app.infrastructure.db.database import connect, transaction
 from app.infrastructure.devices.samples import effective_samples
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure
-from app.shared.util import USER_ID, as_json, new_id, today, utc_now, valid_date
+from app.shared.util import current_user_id, as_json, new_id, today, utc_now, valid_date
 
 
 def _activity_by_day(db, start: str, end: str) -> dict[str, dict]:
     providers: dict[str, dict[str, dict]] = {}
-    samples = effective_samples(db, USER_ID, "active_energy", start, end)
+    samples = effective_samples(db, current_user_id(), "active_energy", start, end)
     sample_ids = {row["id"] for row in samples}
     for row in samples:
         day_sources = providers.setdefault(row["local_date"], {})
@@ -34,7 +34,7 @@ def _activity_by_day(db, start: str, end: str) -> dict[str, dict]:
     workouts: dict[str, list[dict]] = {}
     for row in db.execute("""SELECT id,local_date,start_at,end_at,kcal FROM workout_sessions
         WHERE user_id=? AND status='COMPLETED' AND local_date BETWEEN ? AND ?""",
-        (USER_ID, start, end)):
+        (current_user_id(), start, end)):
         workouts.setdefault(row["local_date"], []).append(dict(row))
     resolutions: dict[str, dict[tuple[str, str], str]] = {}
     pending: dict[str, int] = {}
@@ -44,7 +44,7 @@ def _activity_by_day(db, start: str, end: str) -> dict[str, dict]:
         WHERE sc.user_id=? AND c.status IN ('ACTIVE','REVOKED') AND s.pending_activation=0
           AND sc.reason='TIME_OVERLAP'
           AND s.local_date BETWEEN ? AND ?""",
-        (USER_ID, start, end)):
+        (current_user_id(), start, end)):
         if row["sample_id"] not in sample_ids:
             continue
         day = row["local_date"]
@@ -79,23 +79,23 @@ def day_summary(day: str | None = None) -> dict:
             COALESCE(SUM(i.protein_g),0),COALESCE(SUM(i.fat_g),0),
             COALESCE(SUM(CASE WHEN (i.nutrient_known_mask & 7) != 7 THEN 1 ELSE 0 END),0)
             FROM meal_items i JOIN meals m ON m.id=i.meal_id WHERE m.user_id=? AND m.local_date=?
-            AND m.status='CONSUMED' AND m.deleted_at IS NULL""", (USER_ID, day)).fetchone()
+            AND m.status='CONSUMED' AND m.deleted_at IS NULL""", (current_user_id(), day)).fetchone()
         activity = _activity_by_day(db, day, day).get(day, {})
         active = float(activity.get("kcal", 0.0))
         workout_breakdown = db.execute("""SELECT COALESCE(SUM(minutes),0) AS minutes,
             COALESCE(SUM(CASE WHEN workout_type='strength' THEN kcal ELSE 0 END),0) AS strength_kcal
             FROM workout_sessions WHERE user_id=? AND local_date=? AND status='COMPLETED'""",
-            (USER_ID, day)).fetchone()
+            (current_user_id(), day)).fetchone()
         training_goal = db.execute("SELECT active_kcal_goal FROM training_profiles WHERE user_id=?",
-                                   (USER_ID,)).fetchone()
+                                   (current_user_id(),)).fetchone()
         water = _water_day(db, day)
         workouts = db.execute("SELECT COUNT(*) FROM workout_sessions WHERE user_id=? AND local_date=?",
-                              (USER_ID, day)).fetchone()[0]
+                              (current_user_id(), day)).fetchone()[0]
         volume = db.execute("""SELECT COALESCE(SUM(s.volume),0) FROM exercise_sets s JOIN workout_sessions w
             ON w.id=s.session_id WHERE w.user_id=? AND w.local_date=? AND w.status='COMPLETED'""",
-            (USER_ID, day)).fetchone()[0]
+            (current_user_id(), day)).fetchone()[0]
         step_sources: dict[str, dict] = {}
-        for sample in effective_samples(db, USER_ID, "steps", day, day):
+        for sample in effective_samples(db, current_user_id(), "steps", day, day):
             source = step_sources.setdefault(sample["provider"], {"provider": sample["provider"],
                 "total": 0.0, "last_synced_at": None})
             source["total"] += float(sample["value"])
@@ -104,7 +104,7 @@ def day_summary(day: str | None = None) -> dict:
                 source["last_synced_at"] = synced
         steps_row = min(step_sources.values(), key=lambda row: (-row["total"], row["provider"])) \
             if step_sources else None
-        heart_samples = effective_samples(db, USER_ID, "heart_rate", day, day)
+        heart_samples = effective_samples(db, current_user_id(), "heart_rate", day, day)
         heart_rate = max(heart_samples, key=lambda row: (row["start_at"], row["id"])) \
             if heart_samples else None
     energy = calculate_day(float(target_data["kcal"]) if target_data else 0,
@@ -145,19 +145,19 @@ def _calculate_series_day_records(db, start: str, end: str) -> dict[str, dict]:
         SUM(CASE WHEN (i.nutrient_known_mask & 7) != 7 THEN 1 ELSE 0 END) AS incomplete_items
         FROM meals m JOIN meal_items i ON i.meal_id=m.id
         WHERE m.user_id=? AND m.local_date BETWEEN ? AND ? AND m.status='CONSUMED'
-          AND m.deleted_at IS NULL GROUP BY m.local_date""", (USER_ID, start, end))}
+          AND m.deleted_at IS NULL GROUP BY m.local_date""", (current_user_id(), start, end))}
     activities = _activity_by_day(db, start, end)
     workouts = {row["local_date"]: row for row in db.execute("""SELECT local_date,
         COALESCE(SUM(CASE WHEN status='COMPLETED' THEN kcal ELSE 0 END),0) AS kcal,
         COUNT(*) AS workout_count FROM workout_sessions WHERE user_id=?
-        AND local_date BETWEEN ? AND ? GROUP BY local_date""", (USER_ID, start, end))}
+        AND local_date BETWEEN ? AND ? GROUP BY local_date""", (current_user_id(), start, end))}
     volumes = {row["local_date"]: float(row["volume"]) for row in db.execute("""SELECT
         w.local_date,SUM(s.volume) AS volume FROM workout_sessions w JOIN exercise_sets s
           ON s.session_id=w.id WHERE w.user_id=? AND w.local_date BETWEEN ? AND ?
-          AND w.status='COMPLETED' GROUP BY w.local_date""", (USER_ID, start, end))}
+          AND w.status='COMPLETED' GROUP BY w.local_date""", (current_user_id(), start, end))}
     water = {row["local_date"]: int(row["amount_ml"]) for row in db.execute("""SELECT
         local_date,SUM(amount_ml) AS amount_ml FROM water_logs WHERE user_id=?
-        AND local_date BETWEEN ? AND ? GROUP BY local_date""", (USER_ID, start, end))}
+        AND local_date BETWEEN ? AND ? GROUP BY local_date""", (current_user_id(), start, end))}
     records = {}
     cursor, final = date.fromisoformat(start), date.fromisoformat(end)
     while cursor <= final:
@@ -199,7 +199,7 @@ _ENERGY_CACHE_VERSION = "energy-v7-target-eligibility"
 def _cached_series_rows(db, start: str, end: str) -> dict[str, dict]:
     return {row["local_date"]: dict(row) for row in db.execute("""SELECT * FROM daily_energy_snapshots
         WHERE user_id=? AND local_date BETWEEN ? AND ? AND calc_version=?""",
-        (USER_ID, start, end, _ENERGY_CACHE_VERSION))}
+        (current_user_id(), start, end, _ENERGY_CACHE_VERSION))}
 
 
 def _series_day_records(start: str, end: str) -> dict[str, dict]:
@@ -224,7 +224,7 @@ def _series_day_records(start: str, end: str) -> dict[str, dict]:
                         expenditure_kcal,net_kcal,water_ml,workout_count,training_volume,
                         macro_json,raw_json,completeness,calc_version)
                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (USER_ID, day, target["id"] if target else None, energy["intake_kcal"],
+                        (current_user_id(), day, target["id"] if target else None, energy["intake_kcal"],
                          energy["bmr_kcal"], energy["tdee_kcal"], energy["activity_kcal"],
                          energy["total_expenditure_kcal"], energy["net_kcal"],
                          record["water_ml"], record["workout_count"], record["training_volume"],
@@ -320,7 +320,7 @@ def habit_summary(start: str, end: str) -> dict:
     start_date, end_date = date.fromisoformat(valid_date(start)), date.fromisoformat(valid_date(end))
     require(start_date <= end_date and (end_date - start_date).days <= 366, "查询日期范围无效")
     with connect() as db:
-        timezone_name = db.execute("SELECT timezone FROM users WHERE id=?", (USER_ID,)).fetchone()[0]
+        timezone_name = db.execute("SELECT timezone FROM users WHERE id=?", (current_user_id(),)).fetchone()[0]
         current_day = date.fromisoformat(today(timezone_name))
         observed_end = min(end_date, current_day)
         closed_end = min(end_date, current_day - timedelta(days=1))
@@ -328,7 +328,7 @@ def habit_summary(start: str, end: str) -> dict:
         closed_days = max(0, (closed_end - start_date).days + 1)
         water_rows = db.execute("""SELECT local_date,SUM(amount_ml) AS amount_ml
             FROM water_logs WHERE user_id=? AND local_date BETWEEN ? AND ?
-            GROUP BY local_date""", (USER_ID, start, observed_end.isoformat())).fetchall() \
+            GROUP BY local_date""", (current_user_id(), start, observed_end.isoformat())).fetchall() \
             if observed_days else []
         target_rows = targets_in_range(db, start, observed_end.isoformat()) if observed_days else []
         fiber = db.execute("""SELECT COUNT(*) AS consumed_items,
@@ -339,19 +339,19 @@ def habit_summary(start: str, end: str) -> dict:
             FROM meal_items i JOIN meals m ON m.id=i.meal_id
             WHERE m.user_id=? AND m.status='CONSUMED' AND m.deleted_at IS NULL
               AND m.local_date BETWEEN ? AND ?""",
-            (USER_ID, start, observed_end.isoformat())).fetchone() if observed_days else None
+            (current_user_id(), start, observed_end.isoformat())).fetchone() if observed_days else None
         meal_rows = db.execute("""SELECT local_date,
             MAX(CASE WHEN meal_type='breakfast' THEN 1 ELSE 0 END) AS breakfast,
             MAX(CASE WHEN meal_type='lunch' THEN 1 ELSE 0 END) AS lunch,
             MAX(CASE WHEN meal_type='dinner' THEN 1 ELSE 0 END) AS dinner
             FROM meals WHERE user_id=? AND status='CONSUMED' AND deleted_at IS NULL
               AND local_date BETWEEN ? AND ? GROUP BY local_date""",
-            (USER_ID, start, closed_end.isoformat())).fetchall() if closed_days else []
+            (current_user_id(), start, closed_end.isoformat())).fetchall() if closed_days else []
         plan_rows = db.execute("""SELECT s.scheduled_date,s.status,e.status AS enrollment_status,
             e.stopped_on FROM plan_session_instances s
             JOIN user_plan_enrollments e ON e.id=s.enrollment_id
             WHERE e.user_id=? AND s.scheduled_date BETWEEN ? AND ?""",
-            (USER_ID, start, closed_end.isoformat())).fetchall() if closed_days else []
+            (current_user_id(), start, closed_end.isoformat())).fetchall() if closed_days else []
     evaluated_water_days = met_water_days = 0
     for row in water_rows:
         day = row["local_date"]
@@ -416,16 +416,16 @@ def body_composition_series(start: str, end: str) -> dict:
                                          "training_volume_kg": 0.0}
         cursor += timedelta(days=7)
     with connect() as db:
-        zone = ZoneInfo(db.execute('SELECT timezone FROM users WHERE id=?', (USER_ID,)).fetchone()[0])
+        zone = ZoneInfo(db.execute('SELECT timezone FROM users WHERE id=?', (current_user_id(),)).fetchone()[0])
         range_start = datetime.combine(start_date, datetime.min.time(), zone).isoformat()
         range_end = datetime.combine(end_date + timedelta(days=1), datetime.min.time(), zone).isoformat()
         measurements = db.execute("""SELECT measured_at,weight_kg,body_fat_pct FROM current_body_measurements
             WHERE user_id=? AND measured_at_key>=measurement_time_key(?) AND measured_at_key<measurement_time_key(?)
-            ORDER BY measured_at_key,sequence""", (USER_ID, range_start, range_end)).fetchall()
+            ORDER BY measured_at_key,sequence""", (current_user_id(), range_start, range_end)).fetchall()
         volumes = db.execute("""SELECT w.local_date,SUM(s.volume) AS volume FROM exercise_sets s
             JOIN workout_sessions w ON w.id=s.session_id WHERE w.user_id=? AND w.status='COMPLETED'
             AND w.local_date BETWEEN ? AND ? AND s.completed_at IS NOT NULL
-            GROUP BY w.local_date""", (USER_ID, start, end)).fetchall()
+            GROUP BY w.local_date""", (current_user_id(), start, end)).fetchall()
     for measurement in measurements:
         timestamp = datetime.fromisoformat(measurement["measured_at"])
         day = timestamp.astimezone(zone).date()
@@ -574,18 +574,18 @@ def generate_diagnosis(start: str, end: str) -> dict:
     with POLICY_LOCK, transaction() as db:
         check_policy_version(db, policy_version)
         version = db.execute("""SELECT COALESCE(MAX(version),0)+1 FROM diagnostic_reports
-            WHERE user_id=? AND period_start=? AND period_end=?""", (USER_ID, start, end)).fetchone()[0]
+            WHERE user_id=? AND period_start=? AND period_end=?""", (current_user_id(), start, end)).fetchone()[0]
         agent_run_id = None
         if result["source"] == "agent-v1":
             agent_run_id = new_id()
             db.execute("""INSERT INTO agent_runs(id,user_id,agent_type,provider,model,prompt_version,
                 input_hash,output_json,status) VALUES (?,?,?,?,?,?,?,?,?)""",
-                (agent_run_id, USER_ID, "nutrition_diagnosis", "configured_gateway", model_name,
+                (agent_run_id, current_user_id(), "nutrition_diagnosis", "configured_gateway", model_name,
                  prompt_version, digest, as_json(content), "SUCCEEDED"))
         db.execute("""INSERT INTO diagnostic_reports(id,user_id,period_start,period_end,
             metrics_snapshot_json,agent_run_id,content_json,confidence,version,created_at,
             model_name,prompt_version,input_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (report_id, USER_ID, start, end, as_json(snapshot), agent_run_id,
+            (report_id, current_user_id(), start, end, as_json(snapshot), agent_run_id,
              as_json(content), result["confidence"], version, created_at,
              model_name, prompt_version, digest))
     return {**result, "id": report_id, "version": version, "created_at": created_at,
@@ -598,7 +598,7 @@ def diagnosis_history(start: str, end: str) -> dict:
     with connect() as db:
         rows = db.execute("""SELECT id,version,created_at,model_name,prompt_version,input_hash,
             confidence,content_json FROM diagnostic_reports WHERE user_id=? AND period_start=?
-            AND period_end=? ORDER BY version DESC LIMIT 20""", (USER_ID, start, end)).fetchall()
+            AND period_end=? ORDER BY version DESC LIMIT 20""", (current_user_id(), start, end)).fetchall()
     return {"start": start, "end": end, "items": [
         {"id": row["id"], "version": row["version"], "created_at": row["created_at"],
          "model_name": row["model_name"], "prompt_version": row["prompt_version"],

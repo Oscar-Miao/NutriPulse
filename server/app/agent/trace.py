@@ -6,7 +6,7 @@ import sqlite3
 from dataclasses import asdict, dataclass
 
 from app.infrastructure.db.database import connect, transaction
-from app.shared.util import USER_ID, as_json, new_id, utc_now
+from app.shared.util import current_user_id, as_json, new_id, utc_now
 
 
 @dataclass(frozen=True)
@@ -75,7 +75,8 @@ class TraceRepository:
             )"""
         )
 
-    def save(self, trace: AgentTrace, user_id: str = USER_ID) -> AgentTrace:
+    def save(self, trace: AgentTrace, user_id: str | None = None) -> AgentTrace:
+        uid = user_id or current_user_id()
         created_at = trace.created_at or utc_now()
         stored = AgentTrace(
             id=trace.id or new_id(),
@@ -98,7 +99,7 @@ class TraceRepository:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     stored.id,
-                    user_id,
+                    uid,
                     stored.trace_type,
                     stored.ref_id,
                     as_json([s.to_dict() for s in stored.steps]),
@@ -127,33 +128,36 @@ class TraceRepository:
             "created_at": row["created_at"],
         }
 
-    def list_recent(self, limit: int = 20, user_id: str = USER_ID) -> list[dict]:
+    def list_recent(self, limit: int = 20, user_id: str | None = None) -> list[dict]:
+        uid = user_id or current_user_id()
         safe_limit = max(1, min(100, int(limit)))
         with connect() as db:
             self._ensure_table(db)
             rows = db.execute(
                 "SELECT * FROM agent_traces WHERE user_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                (user_id, safe_limit),
+                (uid, safe_limit),
             ).fetchall()
         return [self._row_to_view(r) for r in rows]
 
-    def latest_for_ref(self, ref_id: str, user_id: str = USER_ID) -> dict | None:
+    def latest_for_ref(self, ref_id: str, user_id: str | None = None) -> dict | None:
         if not ref_id:
             return None
+        uid = user_id or current_user_id()
         with connect() as db:
             self._ensure_table(db)
             row = db.execute(
                 "SELECT * FROM agent_traces WHERE user_id=? AND ref_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                (user_id, ref_id),
+                (uid, ref_id),
             ).fetchone()
         return self._row_to_view(row) if row is not None else None
 
-    def metrics(self, user_id: str = USER_ID) -> dict:
+    def metrics(self, user_id: str | None = None) -> dict:
+        uid = user_id or current_user_id()
         with connect() as db:
             self._ensure_table(db)
             rows = db.execute(
                 "SELECT trace_type, rounds, degraded_reason, cache_hit, latency_ms FROM agent_traces WHERE user_id=?",
-                (user_id,),
+                (uid,),
             ).fetchall()
         total = len(rows)
         latencies = sorted(int(r["latency_ms"]) for r in rows)

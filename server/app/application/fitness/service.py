@@ -13,7 +13,7 @@ from app.shared.resource_version import expected_version, resource_version
 from app.application.fitness.conflicts import refresh_day
 from app.infrastructure.db.database import connect, row_dict, transaction
 from app.shared.errors import ApiError, require
-from app.shared.util import USER_ID, as_json, new_id, number, today, utc_now, valid_date
+from app.shared.util import current_user_id, as_json, new_id, number, today, utc_now, valid_date
 
 
 WORKOUT_TYPES = set(MET_BY_INTENSITY) | {"custom"}
@@ -33,7 +33,7 @@ def estimate_workout(data: dict) -> dict:
 def _estimate_workout(db, workout_type: str, intensity: str, minutes: float, override: float | None) -> dict:
     measurement = db.execute("""SELECT id,weight_kg,measured_at,source_type FROM current_body_measurements
         WHERE user_id=? AND measured_at_key IS NOT NULL
-        ORDER BY measured_at_key DESC,sequence DESC LIMIT 1""", (USER_ID,)).fetchone()
+        ORDER BY measured_at_key DESC,sequence DESC LIMIT 1""", (current_user_id(),)).fetchone()
     require(measurement is not None, '请先记录带时区时间的体重，或手动填写消耗热量')
     weight = float(measurement['weight_kg'])
     estimated = estimate_activity(workout_type, intensity, weight, minutes, override)
@@ -142,7 +142,7 @@ def enroll(plan_id: str, start_date: str | None = None, training_version: str | 
         if idempotency_key is not None:
             old = db.execute('''SELECT r.input_hash,e.id,e.plan_id,e.start_date,e.status FROM plan_enrollment_requests r
                 JOIN user_plan_enrollments e ON e.id=r.enrollment_id WHERE r.user_id=? AND r.request_key=?''',
-                (USER_ID, idempotency_key)).fetchone()
+                (current_user_id(), idempotency_key)).fetchone()
             if old is not None:
                 if old['input_hash'] != digest:
                     raise ApiError('VERSION_CONFLICT', '同一计划启用请求键不能用于不同内容', 409)
@@ -155,15 +155,15 @@ def enroll(plan_id: str, start_date: str | None = None, training_version: str | 
         if not plan:
             raise ApiError("NOT_FOUND", "训练计划不存在", 404)
         db.execute("""UPDATE user_plan_enrollments SET status='STOPPED',stopped_on=?
-            WHERE user_id=? AND status='ACTIVE'""", (today(), USER_ID))
+            WHERE user_id=? AND status='ACTIVE'""", (today(), current_user_id()))
         ident = new_id()
         snapshot = _training_context(state) | {'plan_match': _plan_match(db, dict(plan), state['training']), 'recorded_at': utc_now()}
         db.execute("""INSERT INTO user_plan_enrollments(id,user_id,plan_id,plan_version,start_date,training_snapshot_json)
-            VALUES (?,?,?,?,?,?)""", (ident, USER_ID, plan_id, plan["version"], day, as_json(snapshot)))
+            VALUES (?,?,?,?,?,?)""", (ident, current_user_id(), plan_id, plan["version"], day, as_json(snapshot)))
         _generate_schedule(db, ident, plan_id, day)
         if idempotency_key is not None:
             db.execute('INSERT INTO plan_enrollment_requests(user_id,request_key,input_hash,enrollment_id) VALUES (?,?,?,?)',
-                       (USER_ID, idempotency_key, digest, ident))
+                       (current_user_id(), idempotency_key, digest, ident))
     return {"id": ident, "plan_id": plan_id, "start_date": day, "status": "ACTIVE"}
 
 
@@ -281,7 +281,7 @@ def active_plan(day: str | None = None) -> dict | None:
         plan = row_dict(db.execute("""SELECT e.*,p.name,p.code,p.level,p.weeks,p.days_per_week,p.alternatives_json
             FROM user_plan_enrollments e
             JOIN training_plans p ON p.id=e.plan_id WHERE e.user_id=? AND e.status='ACTIVE'
-            ORDER BY e.created_at DESC LIMIT 1""", (USER_ID,)).fetchone())
+            ORDER BY e.created_at DESC LIMIT 1""", (current_user_id(),)).fetchone())
         exists = db.execute("SELECT 1 FROM plan_session_instances WHERE enrollment_id=? LIMIT 1",
                             (plan["id"],)).fetchone() if plan else None
     if plan is None:
@@ -335,7 +335,7 @@ def stop_active_plan() -> dict:
     with transaction() as db:
         stopped_on = today()
         db.execute("""UPDATE user_plan_enrollments SET status='STOPPED',stopped_on=?
-            WHERE id=? AND user_id=?""", (stopped_on, plan["id"], USER_ID))
+            WHERE id=? AND user_id=?""", (stopped_on, plan["id"], current_user_id()))
     return {"id": plan["id"], "status": "STOPPED", "stopped_on": stopped_on}
 
 
@@ -354,7 +354,7 @@ def replace_plan_exercise(session_id: str, data: dict) -> dict:
             raise ApiError('VERSION_CONFLICT', '训练偏好已变化，请重新查看动作提示后再替换', 409)
         row = db.execute("""SELECT s.* FROM plan_session_instances s
             JOIN user_plan_enrollments e ON e.id=s.enrollment_id
-            WHERE s.id=? AND e.user_id=? AND e.status='ACTIVE'""", (session_id, USER_ID)).fetchone()
+            WHERE s.id=? AND e.user_id=? AND e.status='ACTIVE'""", (session_id, current_user_id())).fetchone()
         if row is None:
             raise ApiError("NOT_FOUND", "正在跟练的计划训练不存在", 404)
         require(row["status"] == "SCHEDULED", "已完成的计划训练不能修改")
@@ -462,7 +462,7 @@ def create_workout(data: dict, idempotency_key: str | None = None) -> dict:
         end = datetime.now(timezone.utc)
         start = end - timedelta(minutes=minutes)
     with connect() as db:
-        timezone_name = db.execute("SELECT timezone FROM users WHERE id=?", (USER_ID,)).fetchone()[0]
+        timezone_name = db.execute("SELECT timezone FROM users WHERE id=?", (current_user_id(),)).fetchone()[0]
     try:
         local_zone = ZoneInfo(timezone_name)
     except (ValueError, KeyError):
@@ -486,7 +486,7 @@ def create_workout(data: dict, idempotency_key: str | None = None) -> dict:
         # Recheck under the write lock: concurrent retries must return the
         # committed workout before plan-session state validation runs.
         old = db.execute('SELECT id,request_hash FROM workout_sessions WHERE user_id=? AND idempotency_key=?',
-                         (USER_ID, idempotency_key)).fetchone()
+                         (current_user_id(), idempotency_key)).fetchone()
         if old:
             if old['request_hash'] != input_hash:
                 raise ApiError('VERSION_CONFLICT', '同一运动请求键不能用于不同内容；历史未知请求也不能重放', 409)
@@ -502,7 +502,7 @@ def create_workout(data: dict, idempotency_key: str | None = None) -> dict:
             scheduled = db.execute("""SELECT s.id,s.enrollment_id,s.scheduled_date,s.status,s.title,s.template_json,
                 s.overrides_json,e.status AS enrollment_status
                 FROM plan_session_instances s JOIN user_plan_enrollments e ON e.id=s.enrollment_id
-                WHERE s.id=? AND e.user_id=?""", (session_id, USER_ID)).fetchone()
+                WHERE s.id=? AND e.user_id=?""", (session_id, current_user_id())).fetchone()
             if scheduled is None:
                 raise ApiError("NOT_FOUND", "计划训练不存在", 404)
             require(scheduled["enrollment_status"] == "ACTIVE", "该跟练计划已停止")
@@ -523,7 +523,7 @@ def create_workout(data: dict, idempotency_key: str | None = None) -> dict:
             minutes,met_value,kcal,kcal_source,plan_instance_id,idempotency_key,custom_name,plan_session_id,
             intensity,calculation_version,request_hash,calculation_inputs_json)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (ident, USER_ID, day, start_at, end_at,
+            (ident, current_user_id(), day, start_at, end_at,
              workout_type, "COMPLETED", minutes, met, kcal, kcal_source, enrollment_id, idempotency_key,
              custom_name, session_id, intensity, calculation_version, input_hash,
              as_json(calculation_inputs) if calculation_inputs is not None else None))
@@ -544,7 +544,7 @@ def create_workout(data: dict, idempotency_key: str | None = None) -> dict:
 
 def get_workout(ident: str) -> dict:
     with connect() as db:
-        workout = row_dict(db.execute("SELECT * FROM workout_sessions WHERE id=? AND user_id=?", (ident, USER_ID)).fetchone())
+        workout = row_dict(db.execute("SELECT * FROM workout_sessions WHERE id=? AND user_id=?", (ident, current_user_id())).fetchone())
         if not workout:
             raise ApiError("NOT_FOUND", "运动记录不存在", 404)
         workout["sets"] = [dict(r) for r in db.execute("SELECT * FROM exercise_sets WHERE session_id=? ORDER BY rowid", (ident,))]
@@ -562,5 +562,5 @@ def get_workout(ident: str) -> dict:
 def list_workouts(day: str) -> list[dict]:
     valid_date(day)
     with connect() as db:
-        ids = [r[0] for r in db.execute("SELECT id FROM workout_sessions WHERE user_id=? AND local_date=? ORDER BY created_at DESC", (USER_ID, day))]
+        ids = [r[0] for r in db.execute("SELECT id FROM workout_sessions WHERE user_id=? AND local_date=? ORDER BY created_at DESC", (current_user_id(), day))]
     return [get_workout(ident) for ident in ids]

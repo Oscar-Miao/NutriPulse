@@ -143,6 +143,8 @@ class CachedModelProvider(ModelProvider):
         cached = self.repository.get(key)
         if cached is not None:
             self.last_cache_hit = True
+            from app.application.auth.service import QuotaService
+            QuotaService().record_cache_hit()
             return cached
         self.last_cache_hit = False
         started = time.perf_counter()

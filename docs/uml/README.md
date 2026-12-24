@@ -20,6 +20,7 @@
 | `DecisionRule` / `ElasticRecoveryRule(R4)` / `BudgetRule(R1)` / `ProteinRule(R2)` / `RepeatRule(R3)` / `MicroActivationRule(R5)` | `server/app/application/agent/decision_rules.py` |
 | `DecisionCardService` | `server/app/application/agent/decision_card.py` |
 | `NutritionService` / `FitnessService` / `RecommendationService` / `AnalyticsService` | `server/app/application/{nutrition,fitness,recommendation,analytics}/*_service.py` |
+| `AuthService` / `QuotaService` | `server/app/application/auth/service.py` |
 | `ModelProvider` / `GatewayProvider` | `server/app/infrastructure/agent/provider.py` |
 | `OpenAICompatibleProvider` / `CachedModelProvider` / `PromptRegistry` / `CacheRepository` | `server/app/infrastructure/llm/` |
 | `WeatherClient` / `WeatherSnapshot` | `server/app/infrastructure/context/weather.py` |

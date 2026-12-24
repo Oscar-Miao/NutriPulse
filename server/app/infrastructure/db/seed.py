@@ -249,3 +249,5 @@ def seed() -> None:
                 matching_metadata_source='official-template-requirements-v1' WHERE id=? AND code=? AND name=?
                 AND version=2 AND matching_metadata_source IS NULL''',
                 (training_goal, matching_level, as_json(required_equipment), code, code, name))
+    from app.application.auth.service import AuthService
+    AuthService().ensure_default_admin()

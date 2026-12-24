@@ -9,6 +9,7 @@ import 'health_body_sync.dart';
 class AppController extends ChangeNotifier {
   final ApiClient api;
   final NativeDevice device;
+  final VoidCallback? onSignedOut;
   int tab = 0;
   int revision = 0;
   int snapshotGeneration = 0;
@@ -16,7 +17,16 @@ class AppController extends ChangeNotifier {
   bool deleting = false;
   int healthGeneration = 0;
   bool _disposed = false;
-  AppController(this.api, this.device);
+  AppController(this.api, this.device, {this.onSignedOut});
+
+  Future<void> signOut() async {
+    try {
+      await api.post('/auth/logout', {});
+    } catch (_) {}
+    await device.clearCredentials();
+    api.token = '';
+    onSignedOut?.call();
+  }
   void refresh() {
     revision++;
     notifyListeners();

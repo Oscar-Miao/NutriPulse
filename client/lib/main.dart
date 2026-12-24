@@ -8,6 +8,7 @@ import 'features/diet/diet_page.dart';
 import 'features/fitness/fitness_page.dart';
 import 'features/eat/eat_page.dart';
 import 'features/analytics/analytics_page.dart';
+import 'features/auth/auth_page.dart';
 import 'features/profile/profile_page.dart';
 import 'ui/design.dart';
 
@@ -25,6 +26,7 @@ class NutriPulseStart extends StatefulWidget {
 
 class _NutriPulseStartState extends State<NutriPulseStart> {
   AppController? controller;
+  String? unauthenticatedUrl;
   Object? error;
   bool loading = true;
 
@@ -38,17 +40,29 @@ class _NutriPulseStartState extends State<NutriPulseStart> {
     setState(() {
       loading = true;
       error = null;
+      unauthenticatedUrl = null;
     });
     try {
       final settings = await widget.device.settings();
       if (!mounted) return;
+      final url = settings['url'] as String;
+      final token = settings['token'] as String;
+      if (token.trim().isEmpty) {
+        setState(() {
+          controller?.api.close(force: true);
+          controller?.dispose();
+          controller = null;
+          unauthenticatedUrl = url;
+        });
+        return;
+      }
       setState(() {
+        controller?.api.close(force: true);
+        controller?.dispose();
         controller = AppController(
-          ApiClient(
-            baseUrl: settings['url'] as String,
-            token: settings['token'] as String,
-          ),
+          ApiClient(baseUrl: url, token: token),
           widget.device,
+          onSignedOut: load,
         );
       });
     } catch (failure) {
@@ -69,6 +83,21 @@ class _NutriPulseStartState extends State<NutriPulseStart> {
   @override
   Widget build(BuildContext context) {
     if (controller != null) return NutriPulse(controller: controller!);
+    if (unauthenticatedUrl != null) {
+      return MaterialApp(
+        title: 'NutriPulse',
+        debugShowCheckedModeBanner: false,
+        theme: appTheme(),
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: AuthPage(
+          device: widget.device,
+          initialUrl: unauthenticatedUrl!,
+          onAuthenticated: load,
+        ),
+      );
+    }
     final credentialFailure =
         error is PlatformException &&
         (error as PlatformException).code == 'CREDENTIALS_UNREADABLE';

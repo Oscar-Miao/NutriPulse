@@ -32,7 +32,9 @@ from app.application.recommendation import service as recommendation
 from app.application.recommendation import chat as food_chat
 from app.agent.memory import ALLOWED_CHECKIN_TAGS, MemoryManager
 from app.agent.trace import TraceRepository
+from app.api.admin_web import ADMIN_HTML
 from app.application.agent.decision_card import DecisionCardService
+from app.application.auth.service import AuthService
 from app.infrastructure.llm.cache import CacheRepository
 from app.infrastructure.db.database import connect, migrate, transaction
 from app.infrastructure.db.seed import seed
@@ -45,11 +47,12 @@ from app.infrastructure.agent.operation import ACTIVE
 from app.config import ServerConfig
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure, record_request, recent_requests
-from app.shared.util import USER_ID, new_id, today
+from app.shared.util import DEFAULT_USER_ID, current_user_id, new_id, today, user_scope
 
 
 MAX_BODY = 5 * 1024 * 1024
 # 应用服务（构造注入仓储/规则/餐食门面），路由只调对象方法。
+auth_service = AuthService()
 memory_manager = MemoryManager()
 trace_repository = TraceRepository()
 cache_repository = CacheRepository()
@@ -100,6 +103,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_html(self, html: str, request_id: str):
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Request-Id", request_id)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
         if length < 0 or length > MAX_BODY:
@@ -114,19 +127,27 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("VALIDATION_ERROR", "请求体必须是 JSON 对象")
         return obj
 
-    def _authorized(self, admin_only: bool = False):
-        # The environment token remains a server-side admin credential. Paired
-        # devices use short-lived per-process tokens instead.
+    def _authorized(self, admin_only: bool = False) -> str:
+        # 1. Check multi-user session token first (supports multiple isolated users & admin role).
         token = os.environ.get("NUTRIPULSE_API_TOKEN", "")
         authorization = self.headers.get("Authorization", "")
+        if authorization:
+            session = auth_service.resolve_session(authorization)
+            if session is not None:
+                if admin_only and session["role"] != "admin":
+                    raise ApiError("FORBIDDEN", "此操作仅限管理员执行", 403)
+                return session["user_id"]
+        # 2. Check server-side administrator token & device pairing token (bound to DEFAULT_USER_ID).
         if not token:
-            return  # Unauthenticated access is allowed only on loopback.
+            if authorization:
+                raise ApiError("UNAUTHORIZED", "登录状态已失效，请重新登录", 401)
+            return DEFAULT_USER_ID
         if secrets.compare_digest(authorization, f"Bearer {token}"):
-            return
+            return DEFAULT_USER_ID
         pairing = getattr(self.server, "pairing", None)
         if not admin_only and pairing is not None and pairing.authorizes(authorization):
-            return
-        raise ApiError("UNAUTHORIZED", "访问凭据无效或已过期，请重新配对", 401)
+            return DEFAULT_USER_ID
+        raise ApiError("UNAUTHORIZED", "访问凭据无效或已过期，请重新登录或配对", 401)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -162,22 +183,34 @@ class Handler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             path = parsed.path
             query = {k: v[-1] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
-            if path not in ("/health", "/api/v1/health") and not (
-                    method == "POST" and path == "/api/v1/auth/pair"):
-                self._authorized(admin_only=path == "/api/v1/auth/pair-code")
+            if method == "GET" and path in ("/admin", "/admin/"):
+                self._send_html(ADMIN_HTML, request_id)
+                status = 200
+                return
+            public_post = method == "POST" and path in (
+                "/api/v1/auth/pair",
+                "/api/v1/auth/register",
+                "/api/v1/auth/login",
+            )
+            active_user_id = DEFAULT_USER_ID
+            if path not in ("/health", "/api/v1/health") and not public_post:
+                active_user_id = self._authorized(
+                    admin_only=path == "/api/v1/auth/pair-code" or path.startswith("/api/v1/admin/")
+                )
             body = self._body() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
-            stream = re.fullmatch(r'/api/v1/agent/tasks/([0-9a-f]{32})/events', path)
-            if method == 'GET' and stream:
-                get_task(stream[1])
-                status = 200
-                self._stream_agent(stream[1], request_id)
-                return
-            if method == "POST" and path == "/api/v1/reports":
-                pdf = analytics_report.build_report(body)
-                self._send_pdf(pdf, request_id, body.get("period", "week"), body.get("end") or today())
-                status = 200
-                return
-            data, status = self._route(method, path, query, body, request_id)
+            with user_scope(active_user_id):
+                stream = re.fullmatch(r'/api/v1/agent/tasks/([0-9a-f]{32})/events', path)
+                if method == 'GET' and stream:
+                    get_task(stream[1])
+                    status = 200
+                    self._stream_agent(stream[1], request_id)
+                    return
+                if method == "POST" and path == "/api/v1/reports":
+                    pdf = analytics_report.build_report(body)
+                    self._send_pdf(pdf, request_id, body.get("period", "week"), body.get("end") or today())
+                    status = 200
+                    return
+                data, status = self._route(method, path, query, body, request_id)
             self._send(status, {"data": data, "request_id": request_id}, request_id)
         except ApiError as exc:
             status = exc.status
@@ -261,6 +294,27 @@ class Handler(BaseHTTPRequestHandler):
             if pairing is None:
                 raise ApiError("PAIRING_UNAVAILABLE", "此服务未启用配对", 503)
             return pairing.issue_code(), 201
+        if method == "POST" and path == "/auth/register":
+            return auth_service.register(body), 201
+        if method == "POST" and path == "/auth/login":
+            return auth_service.login(body), 200
+        if method == "POST" and path == "/auth/logout":
+            return auth_service.logout(self.headers.get("Authorization", "")), 200
+        if method == "GET" and path == "/auth/me":
+            return auth_service.me(), 200
+        if method == "GET" and path == "/admin/overview":
+            return auth_service.admin_overview(), 200
+        if method == "GET" and path == "/admin/users":
+            return auth_service.admin_list_users(query.get("status")), 200
+        match = re.fullmatch(r"/admin/users/([A-Za-z0-9_-]{1,64})/approve", path)
+        if match and method == "POST":
+            return auth_service.admin_approve(match[1], body), 200
+        match = re.fullmatch(r"/admin/users/([A-Za-z0-9_-]{1,64})/reject", path)
+        if match and method == "POST":
+            return auth_service.admin_reject(match[1]), 200
+        match = re.fullmatch(r"/admin/users/([A-Za-z0-9_-]{1,64})", path)
+        if match and method == "PATCH":
+            return auth_service.admin_update_user(match[1], body), 200
         if method == "GET" and path == "/diagnostics/logs":
             try:
                 limit = int(query.get("limit", "100"))
@@ -469,7 +523,7 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as db:
                 card_rows = db.execute(
                     "SELECT status, COUNT(*) AS n FROM decision_cards WHERE user_id=? GROUP BY status",
-                    (USER_ID,),
+                    (current_user_id(),),
                 ).fetchall()
             cards_by_status = {r["status"]: int(r["n"]) for r in card_rows}
             decided = cards_by_status.get("ACCEPTED", 0) + cards_by_status.get("DISMISSED", 0)

@@ -34,7 +34,7 @@ from app.domain.entities import DecisionCard, MealEntry
 from app.infrastructure.db.database import connect, transaction
 from app.infrastructure.db.decision_card_repository import DecisionCardRepository
 from app.shared.errors import ApiError, require
-from app.shared.util import USER_ID, as_json, json_value, new_id, today, utc_now, valid_date
+from app.shared.util import current_user_id, as_json, json_value, new_id, today, utc_now, valid_date
 
 MEAL_ORDER = ("breakfast", "lunch", "dinner", "snack")
 TRIGGERS = ("page_open", "workout_saved", "checkin_saved", "sensor_synced", "manual")
@@ -120,7 +120,7 @@ class DecisionCardService:
                   AND m.status IN ('PLANNED','CONSUMED') AND m.deleted_at IS NULL
                   AND m.source_type='recommendation'
                 GROUP BY i.candidate_ref_id""",
-                (USER_ID, day, day),
+                (current_user_id(), day, day),
             ).fetchall()
         return {row["recipe_id"]: int(row["n"]) for row in rows}
 
@@ -207,10 +207,10 @@ class DecisionCardService:
         state = self.summary_provider(day)
         if not state["has_target"]:
             return None
-        existing = self.repository.pending_for(USER_ID, day)
+        existing = self.repository.pending_for(current_user_id(), day)
         if existing is not None:
             return self._attach_trace(existing.to_view())
-        shown = self.repository.rule_ids_for(USER_ID, day)
+        shown = self.repository.rule_ids_for(current_user_id(), day)
         if len(shown) >= decision_rules.MAX_CARDS_PER_DAY:
             return None
         shown_set = set(shown)
@@ -309,7 +309,7 @@ class DecisionCardService:
                 """SELECT s.*, e.user_id FROM plan_session_instances s
                    JOIN user_plan_enrollments e ON e.id = s.enrollment_id
                    WHERE s.id=? AND e.user_id=?""",
-                (session_id, USER_ID),
+                (session_id, current_user_id()),
             ).fetchone()
             if row is None or row["status"] != "SCHEDULED" or row["scheduled_date"] != day:
                 self._expire(card, "CARD_STALE", "今日训练排程已变化，这条建议不再适用")
@@ -400,7 +400,7 @@ class DecisionCardService:
     def accept(self, card_id: str, data: dict | None = None) -> dict:
         """采纳：调用业务接口改计划 → 回读账本验证 → 沉淀记忆 → 标记 ACCEPTED。重复采纳幂等返回。"""
         data = data or {}
-        card = self.repository.get(USER_ID, card_id)
+        card = self.repository.get(current_user_id(), card_id)
         if card is None:
             raise ApiError("NOT_FOUND", "决策卡不存在", 404)
         if card.status == DecisionCard.ACCEPTED:
@@ -470,7 +470,7 @@ class DecisionCardService:
         return view
 
     def dismiss(self, card_id: str) -> dict:
-        card = self.repository.get(USER_ID, card_id)
+        card = self.repository.get(current_user_id(), card_id)
         if card is None:
             raise ApiError("NOT_FOUND", "决策卡不存在", 404)
         if card.is_pending:

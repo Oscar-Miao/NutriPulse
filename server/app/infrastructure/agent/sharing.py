@@ -7,7 +7,7 @@ from threading import Event, RLock
 from app.infrastructure.db.database import connect
 from app.shared.errors import ApiError
 from app.shared.observability import log_failure
-from app.shared.util import USER_ID
+from app.shared.util import current_user_id
 
 
 POLICY_LOCK = RLock()
@@ -15,7 +15,7 @@ _active: set['SharingLease'] = set()
 
 
 def policy_row(db) -> dict:
-    row = dict(db.execute('SELECT * FROM privacy_settings WHERE user_id=?', (USER_ID,)).fetchone())
+    row = dict(db.execute('SELECT * FROM privacy_settings WHERE user_id=?', (current_user_id(),)).fetchone())
     row['agent_sharing_enabled'] = bool(row['agent_sharing_enabled'])
     return row
 

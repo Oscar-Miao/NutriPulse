@@ -6,7 +6,7 @@ from app.infrastructure.agent import chat_memory
 from app.infrastructure.agent.sharing import POLICY_LOCK, close_revoked, policy_row, revoke_sharing_locked
 from app.infrastructure.db.database import connect, transaction
 from app.shared.errors import ApiError, require
-from app.shared.util import USER_ID, utc_now
+from app.shared.util import current_user_id, utc_now
 
 
 def get_settings() -> dict:
@@ -40,12 +40,12 @@ def update_settings(data: dict, *, on_change=None) -> dict:
             db.execute('''UPDATE privacy_settings SET agent_sharing_enabled=?,chat_retention_days=?,
                 photo_retention_days=?,version=version+1,updated_at=? WHERE user_id=?''',
                        (data['agent_sharing_enabled'], data['chat_retention_days'],
-                        data['photo_retention_days'], utc_now(), USER_ID))
+                        data['photo_retention_days'], utc_now(), current_user_id()))
             if data['chat_retention_days'] == 0:
                 db.execute('DELETE FROM chat_messages WHERE session_id IN (SELECT id FROM chat_sessions WHERE user_id=?)',
-                           (USER_ID,))
-                db.execute("UPDATE agent_tasks SET result_json=NULL WHERE user_id=? AND kind='food_chat'", (USER_ID,))
-                db.execute("UPDATE agent_runs SET output_json=NULL WHERE user_id=? AND agent_type='food_chat'", (USER_ID,))
+                           (current_user_id(),))
+                db.execute("UPDATE agent_tasks SET result_json=NULL WHERE user_id=? AND kind='food_chat'", (current_user_id(),))
+                db.execute("UPDATE agent_runs SET output_json=NULL WHERE user_id=? AND agent_type='food_chat'", (current_user_id(),))
             provenance.record_changes(db, before_state, _profile_state(db),
                                       ('privacy.' + key for key in provenance.PRIVACY_FIELDS), 'manual')
         if not data['agent_sharing_enabled']:
@@ -71,28 +71,28 @@ def cleanup_expired(now: datetime | None = None) -> dict:
         counts = {}
         counts['chat_messages'] = db.execute('''DELETE FROM chat_messages WHERE session_id IN
             (SELECT id FROM chat_sessions WHERE user_id=?) AND
-            (?=0 OR datetime(created_at)<=datetime(?))''', (USER_ID, days, chat_cutoff)).rowcount
+            (?=0 OR datetime(created_at)<=datetime(?))''', (current_user_id(), days, chat_cutoff)).rowcount
         counts['chat_task_contents'] = db.execute('''UPDATE agent_tasks SET result_json=NULL
             WHERE user_id=? AND kind='food_chat' AND result_json IS NOT NULL AND
-            (?=0 OR datetime(created_at)<=datetime(?))''', (USER_ID, days, chat_cutoff)).rowcount
+            (?=0 OR datetime(created_at)<=datetime(?))''', (current_user_id(), days, chat_cutoff)).rowcount
         counts['chat_audit_contents'] = db.execute('''UPDATE agent_runs SET output_json=NULL
             WHERE user_id=? AND agent_type='food_chat' AND output_json IS NOT NULL
-            AND (?=0 OR datetime(created_at)<=datetime(?))''', (USER_ID, days, chat_cutoff)).rowcount
+            AND (?=0 OR datetime(created_at)<=datetime(?))''', (current_user_id(), days, chat_cutoff)).rowcount
         counts['chat_sessions'] = db.execute('''DELETE FROM chat_sessions WHERE user_id=?
             AND datetime(last_activity_at)<=datetime(?)
             AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.session_id=chat_sessions.id)
             AND NOT EXISTS (SELECT 1 FROM agent_tasks t WHERE t.scope_key=chat_sessions.id
-                AND t.status IN ('QUEUED','PROCESSING'))''', (USER_ID, chat_cutoff)).rowcount
+                AND t.status IN ('QUEUED','PROCESSING'))''', (current_user_id(), chat_cutoff)).rowcount
         # Long-lived diagnostic reports keep their own model/hash/evidence snapshot.
         db.execute('''UPDATE diagnostic_reports SET agent_run_id=NULL WHERE agent_run_id IN
             (SELECT id FROM agent_runs WHERE user_id=? AND datetime(created_at)<=datetime(?))''',
-                   (USER_ID, audit_cutoff))
+                   (current_user_id(), audit_cutoff))
         counts['agent_runs'] = db.execute('DELETE FROM agent_runs WHERE user_id=? AND datetime(created_at)<=datetime(?)',
-                                         (USER_ID, audit_cutoff)).rowcount
+                                         (current_user_id(), audit_cutoff)).rowcount
         counts['agent_tasks'] = db.execute('''DELETE FROM agent_tasks WHERE user_id=? AND
             status NOT IN ('QUEUED','PROCESSING') AND datetime(created_at)<=datetime(?)''',
-                                          (USER_ID, audit_cutoff)).rowcount
+                                          (current_user_id(), audit_cutoff)).rowcount
         counts['food_scan_jobs'] = db.execute('''DELETE FROM food_scan_jobs WHERE user_id=?
-            AND status!='PROCESSING' AND datetime(created_at)<=datetime(?)''', (USER_ID, audit_cutoff)).rowcount
+            AND status!='PROCESSING' AND datetime(created_at)<=datetime(?)''', (current_user_id(), audit_cutoff)).rowcount
         chat_memory.expire()
     return counts

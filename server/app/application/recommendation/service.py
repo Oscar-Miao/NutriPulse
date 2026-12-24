@@ -15,7 +15,7 @@ from app.application.recommendation.scoring import score_candidate, scoring_conf
 from app.infrastructure.agent.gateway import configured, invoke
 from app.infrastructure.db.database import connect, row_dict, transaction
 from app.shared.errors import ApiError, require
-from app.shared.util import USER_ID, as_json, json_value, new_id, today, utc_now, valid_date
+from app.shared.util import current_user_id, as_json, json_value, new_id, today, utc_now, valid_date
 
 
 def _candidate_rows():
@@ -76,14 +76,14 @@ def recommend(data: dict) -> dict:
     with connect() as db:
         food_names = {row['id']: row['name'] for row in db.execute('SELECT id,name FROM food_items')}
         feedback = {row["recipe_id"]: row["feedback_type"] for row in db.execute(
-            "SELECT recipe_id,feedback_type FROM recommendation_feedback WHERE user_id=?", (USER_ID,))}
+            "SELECT recipe_id,feedback_type FROM recommendation_feedback WHERE user_id=?", (current_user_id(),))}
         recent = {row["recipe_id"]: row["meal_count"] for row in db.execute("""
             SELECT i.candidate_ref_id AS recipe_id,COUNT(*) AS meal_count
             FROM meals m JOIN recommendation_items i ON i.id=m.source_ref_id
             WHERE m.user_id=? AND m.local_date BETWEEN date(?, '-6 days') AND ?
               AND m.status IN ('PLANNED','CONSUMED') AND m.deleted_at IS NULL
               AND m.source_type='recommendation'
-            GROUP BY i.candidate_ref_id""", (USER_ID, day, day))}
+            GROUP BY i.candidate_ref_id""", (current_user_id(), day, day))}
     candidates = []
     for recipe in _candidate_rows():
         if scenario != 'any' and recipe["scenario"] != scenario:
@@ -197,7 +197,7 @@ def recommend(data: dict) -> dict:
         check_profile_context(db, profile)
         db.execute("""INSERT INTO recommendation_sessions(id,user_id,local_date,meal_type,
             context_snapshot_json,constraint_version,status) VALUES (?,?,?,?,?,?,'PRESENTED')""",
-            (session_id, USER_ID, day, meal_type, as_json(context), source))
+            (session_id, current_user_id(), day, meal_type, as_json(context), source))
         for rank,item in enumerate(candidates, 1):
             recipe = item["recipe"]
             db.execute("""INSERT INTO recommendation_items(id,session_id,candidate_type,candidate_ref_id,
@@ -221,7 +221,7 @@ def _safe_texts(value, fallback: list[str]) -> list[str]:
 def get_recommendations(session_id: str) -> dict:
     with connect() as db:
         session = row_dict(db.execute("SELECT * FROM recommendation_sessions WHERE id=? AND user_id=?",
-                                      (session_id, USER_ID)).fetchone())
+                                      (session_id, current_user_id())).fetchone())
         if not session:
             raise ApiError("NOT_FOUND", "推荐会话不存在", 404)
         items = [dict(r) for r in db.execute("""SELECT i.*,
@@ -229,7 +229,7 @@ def get_recommendations(session_id: str) -> dict:
             f.feedback_type
             FROM recommendation_items i LEFT JOIN recipes r ON r.id=i.candidate_ref_id
             LEFT JOIN recommendation_feedback f ON f.user_id=? AND f.recipe_id=i.candidate_ref_id
-            WHERE i.session_id=? ORDER BY i.rank""", (USER_ID, session_id))]
+            WHERE i.session_id=? ORDER BY i.rank""", (current_user_id(), session_id))]
     context = json.loads(session['context_snapshot_json'])
     for item in items:
         item["nutrition"] = json_value(item.pop("nutrition_json"), {})
@@ -252,20 +252,20 @@ def submit_feedback(item_id: str, feedback_type: str) -> dict:
         row = db.execute("""SELECT i.candidate_ref_id AS recipe_id FROM recommendation_items i
             JOIN recommendation_sessions s ON s.id=i.session_id
             WHERE i.id=? AND s.user_id=? AND i.candidate_type='recipe'""",
-            (item_id, USER_ID)).fetchone()
+            (item_id, current_user_id())).fetchone()
         if not row:
             raise ApiError("NOT_FOUND", "推荐项不存在", 404)
         recipe_id = row["recipe_id"]
         if feedback_type == "CLEAR":
             db.execute("DELETE FROM recommendation_feedback WHERE user_id=? AND recipe_id=?",
-                       (USER_ID, recipe_id))
+                       (current_user_id(), recipe_id))
         else:
             db.execute("""INSERT INTO recommendation_feedback(id,user_id,recipe_id,source_item_id,
                 feedback_type) VALUES (?,?,?,?,?)
                 ON CONFLICT(user_id,recipe_id) DO UPDATE SET
                 source_item_id=excluded.source_item_id,feedback_type=excluded.feedback_type,
                 updated_at=CURRENT_TIMESTAMP""",
-                (new_id(), USER_ID, recipe_id, item_id, feedback_type))
+                (new_id(), current_user_id(), recipe_id, item_id, feedback_type))
     return {"recipe_id": recipe_id, "feedback_type": None if feedback_type == "CLEAR" else feedback_type}
 
 
@@ -279,12 +279,12 @@ def accept(item_id: str, idempotency_key: str | None = None, servings: float = 1
         with connect() as db:
             row = db.execute("""SELECT i.*,s.local_date,s.meal_type,s.user_id,s.status AS session_status
                 FROM recommendation_items i JOIN recommendation_sessions s ON s.id=i.session_id
-                WHERE i.id=? AND s.user_id=?""", (item_id, USER_ID)).fetchone()
+                WHERE i.id=? AND s.user_id=?""", (item_id, current_user_id())).fetchone()
             if not row:
                 raise ApiError("NOT_FOUND", "推荐项不存在", 404)
             old = db.execute("""SELECT id,status,deleted_at FROM meals
                 WHERE user_id=? AND source_type='recommendation' AND source_ref_id=?""",
-                (USER_ID, item_id)).fetchone()
+                (current_user_id(), item_id)).fetchone()
             if old:
                 if old["deleted_at"] is not None:
                     raise ApiError("ALREADY_REMOVED", "这道推荐餐已删除；请重新生成推荐", 409)

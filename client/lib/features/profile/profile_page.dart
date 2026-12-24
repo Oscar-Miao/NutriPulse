@@ -15,6 +15,7 @@ import 'diet_preferences_page.dart';
 import 'avatar_page.dart';
 import 'avatar_view.dart';
 import 'device_body_history_page.dart';
+import 'account_panel.dart';
 import 'agent_memory_page.dart';
 import '../../ui/snapshot_data.dart';
 
@@ -415,6 +416,7 @@ class ProfilePage extends StatelessWidget {
                 ],
               ),
             ),
+            const AccountPanel(),
             Panel(
               child: Column(
                 children: [

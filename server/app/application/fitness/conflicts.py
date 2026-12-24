@@ -4,7 +4,7 @@ from app.domain.activity import overlap_seconds
 from app.infrastructure.db.database import connect, transaction
 from app.infrastructure.devices.samples import effective_samples
 from app.shared.errors import ApiError, require
-from app.shared.util import USER_ID, new_id, utc_now, valid_date
+from app.shared.util import current_user_id, new_id, utc_now, valid_date
 
 
 RESOLUTIONS = {"KEEP_DEVICE", "KEEP_MANUAL", "MERGE_NON_OVERLAPPING"}
@@ -13,7 +13,7 @@ RESOLUTIONS = {"KEEP_DEVICE", "KEEP_MANUAL", "MERGE_NON_OVERLAPPING"}
 def refresh_day(db, day: str) -> int:
     """Materialize only demonstrable interval overlaps; keep prior choices if unchanged."""
     day = valid_date(day)
-    all_samples = effective_samples(db, USER_ID, "active_energy", day, day)
+    all_samples = effective_samples(db, current_user_id(), "active_energy", day, day)
     provider_totals: dict[str, float] = {}
     for sample in all_samples:
         provider_totals[sample["provider"]] = provider_totals.get(sample["provider"], 0.0) + float(sample["value"])
@@ -26,7 +26,7 @@ def refresh_day(db, day: str) -> int:
         samples = []
     workouts = db.execute("""SELECT id,start_at,end_at FROM workout_sessions
         WHERE user_id=? AND local_date=? AND status='COMPLETED'""",
-        (USER_ID, day)).fetchall()
+        (current_user_id(), day)).fetchall()
     active_pairs = set()
     for sample in samples:
         for workout in workouts:
@@ -41,7 +41,7 @@ def refresh_day(db, day: str) -> int:
             if existing is None:
                 db.execute("""INSERT INTO sync_conflicts(id,user_id,sample_id,domain_record_id,
                     reason,overlap_seconds) VALUES (?,?,?,?,'TIME_OVERLAP',?)""",
-                    (new_id(), USER_ID, *pair, overlap))
+                    (new_id(), current_user_id(), *pair, overlap))
             elif float(existing["overlap_seconds"]) != overlap:
                 # A changed time window invalidates an earlier user decision.
                 db.execute("""UPDATE sync_conflicts SET overlap_seconds=?,resolution=NULL,resolved_at=NULL
@@ -53,13 +53,13 @@ def refresh_day(db, day: str) -> int:
         LEFT JOIN device_samples s ON s.id=sc.sample_id
         LEFT JOIN workout_sessions w ON w.id=sc.domain_record_id
         WHERE sc.user_id=? AND sc.reason='TIME_OVERLAP'
-          AND (s.local_date=? OR w.local_date=?)""", (USER_ID, day, day)).fetchall()
+          AND (s.local_date=? OR w.local_date=?)""", (current_user_id(), day, day)).fetchall()
     for row in former:
         if (row["sample_id"], row["domain_record_id"]) not in active_pairs:
             db.execute("""UPDATE sync_conflicts SET resolution='NO_LONGER_OVERLAPS',resolved_at=?
                 WHERE id=? AND resolution IS NOT 'NO_LONGER_OVERLAPS'""", (utc_now(), row["id"]))
     return sum(1 for row in db.execute("""SELECT id FROM sync_conflicts WHERE user_id=?
-        AND reason='TIME_OVERLAP' AND resolution IS NULL""", (USER_ID,)))
+        AND reason='TIME_OVERLAP' AND resolution IS NULL""", (current_user_id(),)))
 
 
 def list_conflicts(day: str | None = None, include_resolved: bool = False) -> list[dict]:
@@ -77,16 +77,16 @@ def list_conflicts(day: str | None = None, include_resolved: bool = False) -> li
               AND (? IS NULL OR s.local_date=?)
               AND (?=1 OR sc.resolution IS NULL)
             ORDER BY s.local_date DESC,s.start_at DESC""",
-            (USER_ID, day, day, int(include_resolved))).fetchall()
+            (current_user_id(), day, day, int(include_resolved))).fetchall()
         if not rows:
             return []
         days = {row["local_date"] for row in rows}
         if len(days) <= 30:
             effective_ids = {sample["id"] for sample_day in days for sample in
-                effective_samples(db, USER_ID, "active_energy", sample_day, sample_day)}
+                effective_samples(db, current_user_id(), "active_energy", sample_day, sample_day)}
         else:
             effective_ids = {sample["id"] for sample in effective_samples(
-                db, USER_ID, "active_energy", min(days), max(days))}
+                db, current_user_id(), "active_energy", min(days), max(days))}
     return [dict(row) for row in rows if row["sample_id"] in effective_ids][:100]
 
 
@@ -101,11 +101,11 @@ def resolve_conflict(conflict_id: str, resolution: str) -> dict:
             JOIN device_connections c ON c.id=s.connection_id
             JOIN workout_sessions w ON w.id=sc.domain_record_id
             WHERE sc.id=? AND sc.user_id=? AND sc.reason='TIME_OVERLAP'""",
-            (conflict_id, USER_ID)).fetchone()
+            (conflict_id, current_user_id())).fetchone()
         if row is None:
             raise ApiError("NOT_FOUND", "运动同步冲突不存在", 404)
         effective_ids = {sample["id"] for sample in effective_samples(
-            db, USER_ID, "active_energy", row["local_date"], row["local_date"])}
+            db, current_user_id(), "active_energy", row["local_date"], row["local_date"])}
         require(row["sample_id"] in effective_ids and
                 overlap_seconds(row["device_start_at"], row["device_end_at"],
                                 row["workout_start_at"], row["workout_end_at"]) > 0,
@@ -114,5 +114,5 @@ def resolve_conflict(conflict_id: str, resolution: str) -> dict:
                    (resolution, utc_now(), conflict_id))
         # The choice changes activity energy without changing source ledger rows.
         db.execute("DELETE FROM daily_energy_snapshots WHERE user_id=? AND local_date=?",
-                   (USER_ID, row["local_date"]))
+                   (current_user_id(), row["local_date"]))
     return {"id": conflict_id, "resolution": resolution, "local_date": row["local_date"]}

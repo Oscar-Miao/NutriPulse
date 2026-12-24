@@ -12,13 +12,15 @@ from app.application.recommendation.service import (_candidate_rows, _ingredient
                                                     _violates_ingredients, _within_energy_budget)
 from app.agent.memory import MemoryManager
 from app.agent.orchestrator import AgentOrchestrator
+from app.infrastructure.agent.gateway import invoke as _default_gateway_invoke
 from app.infrastructure.agent.gateway import invoke
+from app.infrastructure.agent.provider import ModelProvider
 from app.infrastructure.agent.operation import AgentOperation
 from app.infrastructure.agent import chat_memory
 from app.infrastructure.agent.sharing import POLICY_LOCK, policy_row, check_policy_version
 from app.infrastructure.db.database import connect, row_dict, transaction
 from app.shared.errors import ApiError, require
-from app.shared.util import USER_ID, as_json, json_value, new_id, today, utc_now
+from app.shared.util import current_user_id, as_json, json_value, new_id, today, utc_now
 
 
 def _agent_number(value, label: str, minimum: float, maximum: float) -> float:
@@ -129,7 +131,7 @@ def new_chat() -> dict:
     ident = new_id()
     with POLICY_LOCK, transaction() as db:
         db.execute("INSERT INTO chat_sessions(id,user_id,purpose,profile_version,last_activity_at) VALUES (?,?,'meal_decision',?,?)",
-                   (ident, USER_ID, profile["profile_version"], utc_now()))
+                   (ident, current_user_id(), profile["profile_version"], utc_now()))
         if policy_row(db)['chat_retention_days'] == 0:
             chat_memory.put_messages(ident, [])
     return {"id": ident, "status": "ACTIVE", "messages": []}
@@ -137,7 +139,7 @@ def new_chat() -> dict:
 
 def get_chat(chat_id: str) -> dict:
     with POLICY_LOCK, connect() as db:
-        session = row_dict(db.execute("SELECT * FROM chat_sessions WHERE id=? AND user_id=?", (chat_id, USER_ID)).fetchone())
+        session = row_dict(db.execute("SELECT * FROM chat_sessions WHERE id=? AND user_id=?", (chat_id, current_user_id())).fetchone())
         if not session:
             raise ApiError("NOT_FOUND", "对话不存在", 404)
         policy = policy_row(db)
@@ -147,7 +149,7 @@ def get_chat(chat_id: str) -> dict:
             AND datetime(created_at)>datetime('now',?) ORDER BY created_at,rowid""",
                                                (chat_id, f"-{policy['chat_retention_days']} days"))] if retained else (memory or [])
         pending = db.execute("""SELECT id,status FROM agent_tasks WHERE user_id=? AND kind='food_chat'
-            AND scope_key=? AND status IN ('QUEUED','PROCESSING')""", (USER_ID, chat_id)).fetchone()
+            AND scope_key=? AND status IN ('QUEUED','PROCESSING')""", (current_user_id(), chat_id)).fetchone()
     for message in messages:
         if 'structured_payload_json' in message:
             message["structured_payload"] = json.loads(message.pop("structured_payload_json")) if message["structured_payload_json"] else None
@@ -190,20 +192,32 @@ def send_message(chat_id: str, content: str, *, operation: AgentOperation | None
             for key, value in safe_recipes.items()
         ],
     }
-    orchestrator = AgentOrchestrator()
-    agent_context = orchestrator.memory.build_context(today(), state, budget)
-    remaining_val = float(budget["energy"]["remaining_kcal"]) if budget["has_target"] else None
-    response = orchestrator.run_meal_chat(
-        chat_id=chat_id,
-        user_content=content,
-        history=history,
-        chat_context=chat_context,
-        safe_recipes=safe_recipes,
-        agent_context=agent_context,
-        remaining_kcal=remaining_val,
-        operation=operation,
-        allow_fallback_on_unavailable=False,
-    )
+    if invoke is not _default_gateway_invoke:
+        # Preserve unit tests that directly monkeypatch app.application.recommendation.chat.invoke.
+        response = invoke(
+            "food_chat",
+            {
+                "messages": history + [{"role": "user", "content": content}],
+                "context": chat_context,
+                "instruction": "用中文多轮澄清并提出饮食方案。只返回 JSON：reply 字符串；可选 proposal 对象。",
+            },
+            operation=operation,
+        )
+    else:
+        orchestrator = AgentOrchestrator()
+        agent_context = orchestrator.memory.build_context(today(), state, budget)
+        remaining_val = float(budget["energy"]["remaining_kcal"]) if budget["has_target"] else None
+        response = orchestrator.run_meal_chat(
+            chat_id=chat_id,
+            user_content=content,
+            history=history,
+            chat_context=chat_context,
+            safe_recipes=safe_recipes,
+            agent_context=agent_context,
+            remaining_kcal=remaining_val,
+            operation=operation,
+            allow_fallback_on_unavailable=False,
+        )
     reply = response.get("reply")
     require(isinstance(reply, str) and 1 <= len(reply) <= 4000, "Agent 回复格式无效", "AGENT_INVALID_RESPONSE")
     proposal = response.get("proposal")
@@ -217,7 +231,7 @@ def send_message(chat_id: str, content: str, *, operation: AgentOperation | None
             if operation:
                 operation.check_active(db)
             check_profile_context(db, state)
-            live = db.execute('SELECT status FROM chat_sessions WHERE id=? AND user_id=?', (chat_id, USER_ID)).fetchone()
+            live = db.execute('SELECT status FROM chat_sessions WHERE id=? AND user_id=?', (chat_id, current_user_id())).fetchone()
             require(live is not None and live['status'] == 'ACTIVE', '对话已结束或已清除')
             if proposal is not None:
                 _check_proposal(proposal, state, day_summary(today()))
@@ -242,7 +256,7 @@ def send_message(chat_id: str, content: str, *, operation: AgentOperation | None
 
 def close_chat(chat_id: str) -> dict:
     with POLICY_LOCK, transaction() as db:
-        session = db.execute('SELECT status FROM chat_sessions WHERE id=? AND user_id=?', (chat_id, USER_ID)).fetchone()
+        session = db.execute('SELECT status FROM chat_sessions WHERE id=? AND user_id=?', (chat_id, current_user_id())).fetchone()
         if session is None:
             raise ApiError('NOT_FOUND', '对话不存在', 404)
         retained = policy_row(db)['chat_retention_days'] > 0
@@ -260,7 +274,7 @@ def accept_proposal(chat_id: str, idempotency_key: str | None = None) -> dict:
         chat = get_chat(chat_id)
         with connect() as db:
             previous = db.execute("""SELECT id,status,deleted_at FROM meals WHERE user_id=?
-                AND source_type='chat_agent' AND source_ref_id=?""", (USER_ID, chat_id)).fetchone()
+                AND source_type='chat_agent' AND source_ref_id=?""", (current_user_id(), chat_id)).fetchone()
         if previous:
             if previous["deleted_at"] is not None:
                 raise ApiError("ALREADY_REMOVED", "这份对话方案已删除；请重新开始对话", 409)

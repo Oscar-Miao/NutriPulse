@@ -168,6 +168,9 @@ class OpenAICompatibleProvider(ModelProvider):
         if not cfg.has_credentials:
             raise ApiError("AGENT_UNAVAILABLE", "尚未配置 OpenAI 兼容大模型 API", 503)
 
+        from app.application.auth.service import QuotaService
+        QuotaService().check_and_consume()
+
         url, api_key, model = cfg.endpoint_for(agent_type)
         eff_timeout = timeout or cfg.timeout_sec
         messages = PromptRegistry.build_messages(agent_type, payload)

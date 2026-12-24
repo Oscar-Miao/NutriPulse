@@ -8,7 +8,7 @@ from app.infrastructure.db.database import connect
 from app.shared.errors import ApiError, require
 from app.shared.measurement_time import measurement_time_key
 from app.shared.resource_version import expected_version, resource_version
-from app.shared.util import USER_ID, as_json, new_id, utc_now
+from app.shared.util import current_user_id, as_json, new_id, utc_now
 
 
 def source_metadata(value) -> dict | None:
@@ -94,7 +94,7 @@ def history(connection_id: str, limit='20', cursor=None) -> dict:
     with connect() as db:
         db.execute('BEGIN')
         connection = db.execute('SELECT provider,status,body_history_revision FROM device_connections WHERE id=? AND user_id=?',
-                                (connection_id, USER_ID)).fetchone()
+                                (connection_id, current_user_id())).fetchone()
         if connection is None:
             raise ApiError('NOT_FOUND', '设备连接不存在', 404)
         version = resource_version(db, connection['body_history_revision'])

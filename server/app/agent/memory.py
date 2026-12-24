@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from app.infrastructure.context.weather import WeatherClient, WeatherSnapshot
 from app.infrastructure.db.database import connect, transaction
 from app.shared.errors import ApiError, require
-from app.shared.util import USER_ID, as_json, new_id, today, utc_now, valid_date
+from app.shared.util import current_user_id, as_json, new_id, today, utc_now, valid_date
 
 
 ALLOWED_CHECKIN_TAGS = (
@@ -150,12 +150,13 @@ class DailyCheckinRepository:
             )"""
         )
 
-    def get(self, day: str, user_id: str = USER_ID) -> DailyCheckin | None:
+    def get(self, day: str, user_id: str | None = None) -> DailyCheckin | None:
+        uid = user_id or current_user_id()
         with connect() as db:
             self._ensure_table(db)
             row = db.execute(
                 "SELECT * FROM daily_checkins WHERE user_id=? AND local_date=?",
-                (user_id, day),
+                (uid, day),
             ).fetchone()
         if row is None:
             return None
@@ -169,7 +170,8 @@ class DailyCheckinRepository:
             updated_at=row["updated_at"],
         )
 
-    def upsert(self, checkin: DailyCheckin, user_id: str = USER_ID) -> DailyCheckin:
+    def upsert(self, checkin: DailyCheckin, user_id: str | None = None) -> DailyCheckin:
+        uid = user_id or current_user_id()
         stamp = utc_now()
         with transaction() as db:
             self._ensure_table(db)
@@ -184,7 +186,7 @@ class DailyCheckinRepository:
                     weather_json=COALESCE(excluded.weather_json, daily_checkins.weather_json),
                     updated_at=excluded.updated_at""",
                 (
-                    user_id,
+                    uid,
                     checkin.local_date,
                     checkin.energy_level,
                     as_json(list(checkin.tags)),
@@ -229,8 +231,9 @@ class EpisodicMemoryStore:
         evidence: dict | None = None,
         confidence: float = 0.8,
         source: str = "agent",
-        user_id: str = USER_ID,
+        user_id: str | None = None,
     ) -> EpisodicMemory:
+        uid = user_id or current_user_id()
         require(category in MEMORY_CATEGORIES, "记忆类别无效")
         clean_summary = str(summary or "").strip()
         require(1 <= len(clean_summary) <= 240, "记忆摘要需在 1-240 字之间")
@@ -240,7 +243,7 @@ class EpisodicMemoryStore:
             self._ensure_table(db)
             existing = db.execute(
                 "SELECT id, created_at FROM agent_memories WHERE user_id=? AND category=? AND summary=? LIMIT 1",
-                (user_id, category, clean_summary),
+                (uid, category, clean_summary),
             ).fetchone()
             if existing is not None:
                 db.execute(
@@ -261,7 +264,7 @@ class EpisodicMemoryStore:
                 """INSERT INTO agent_memories(
                     id, user_id, category, summary, evidence_json, confidence, source, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (ident, user_id, category, clean_summary, as_json(evidence or {}), conf, source, stamp),
+                (ident, uid, category, clean_summary, as_json(evidence or {}), conf, source, stamp),
             )
             return EpisodicMemory(
                 id=ident,
@@ -273,7 +276,8 @@ class EpisodicMemoryStore:
                 created_at=stamp,
             )
 
-    def list_recent(self, limit: int = 20, user_id: str = USER_ID) -> list[EpisodicMemory]:
+    def list_recent(self, limit: int = 20, user_id: str | None = None) -> list[EpisodicMemory]:
+        uid = user_id or current_user_id()
         safe_limit = max(1, min(100, int(limit)))
         with connect() as db:
             self._ensure_table(db)
@@ -281,7 +285,7 @@ class EpisodicMemoryStore:
                 """SELECT * FROM agent_memories
                    WHERE user_id=? AND (expires_at IS NULL OR expires_at > ?)
                    ORDER BY created_at DESC, rowid DESC LIMIT ?""",
-                (user_id, utc_now(), safe_limit),
+                (uid, utc_now(), safe_limit),
             ).fetchall()
         return [
             EpisodicMemory(
@@ -296,21 +300,23 @@ class EpisodicMemoryStore:
             for r in rows
         ]
 
-    def delete(self, memory_id: str, user_id: str = USER_ID) -> dict:
+    def delete(self, memory_id: str, user_id: str | None = None) -> dict:
+        uid = user_id or current_user_id()
         with transaction() as db:
             self._ensure_table(db)
             deleted = db.execute(
                 "DELETE FROM agent_memories WHERE id=? AND user_id=?",
-                (memory_id, user_id),
+                (memory_id, uid),
             ).rowcount
             if deleted == 0:
                 raise ApiError("NOT_FOUND", "记忆条目不存在", 404)
         return {"deleted": True, "id": memory_id}
 
-    def count(self, user_id: str = USER_ID) -> int:
+    def count(self, user_id: str | None = None) -> int:
+        uid = user_id or current_user_id()
         with connect() as db:
             self._ensure_table(db)
-            row = db.execute("SELECT COUNT(*) AS n FROM agent_memories WHERE user_id=?", (user_id,)).fetchone()
+            row = db.execute("SELECT COUNT(*) AS n FROM agent_memories WHERE user_id=?", (uid,)).fetchone()
         return int(row["n"] or 0)
 
 
@@ -381,7 +387,7 @@ class MemoryManager:
                    JOIN training_plans p ON p.id = e.plan_id
                    WHERE e.user_id=? AND e.status='ACTIVE' AND s.scheduled_date=? AND s.status='SCHEDULED'
                    LIMIT 1""",
-                (USER_ID, day),
+                (current_user_id(), day),
             ).fetchone()
         if row is None:
             return None
@@ -400,7 +406,7 @@ class MemoryManager:
         with connect() as db:
             row = db.execute(
                 "SELECT MAX(local_date) AS last_day, COUNT(*) AS cnt FROM workout_sessions WHERE user_id=? AND local_date <= ?",
-                (USER_ID, day),
+                (current_user_id(), day),
             ).fetchone()
         cnt = int(row["cnt"] or 0)
         if cnt == 0 or not row["last_day"]:

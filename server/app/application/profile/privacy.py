@@ -13,7 +13,7 @@ from app.infrastructure.agent import chat_memory
 from app.infrastructure.agent.sharing import POLICY_LOCK, policy_row, revoke_sharing_locked, close_revoked
 from app.shared.errors import require
 from app.shared.observability import log_failure
-from app.shared.util import USER_ID, utc_now
+from app.shared.util import current_user_id, utc_now
 
 
 EXPORT_QUERIES = {
@@ -200,7 +200,7 @@ def export_data(category: str) -> dict:
         db.execute("BEGIN")
         tables = {}
         for name in _tables_for_export(category):
-            args = () if name in ('outbox_events', 'outbox_consumptions') else (USER_ID,)
+            args = () if name in ('outbox_events', 'outbox_consumptions') else (current_user_id(),)
             tables[name] = [_read_json_columns(dict(row)) for row in db.execute(_export_query(name, category), args)]
     return {"format": "nutripulse-personal-data-v1", "exported_at": utc_now(),
             "category": category, "tables": tables,
@@ -226,15 +226,15 @@ def _counts(db, category: str) -> dict:
     counts = {}
     for name in dict.fromkeys(names):
         query = _export_query(name, category)
-        args = () if name in ('outbox_events', 'outbox_consumptions') else (USER_ID,)
+        args = () if name in ('outbox_events', 'outbox_consumptions') else (current_user_id(),)
         counts[name] = db.execute(f"SELECT COUNT(*) FROM ({query})", args).fetchone()[0]
     if category == "fitness":
         counts["imported_body_measurements"] = db.execute("""SELECT COUNT(*) FROM body_measurements
             WHERE user_id=? AND device_sample_id IN (SELECT s.id FROM device_samples s
             JOIN device_connections c ON c.id=s.connection_id WHERE c.user_id=?)""",
-            (USER_ID, USER_ID)).fetchone()[0]
+            (current_user_id(), current_user_id())).fetchone()[0]
         counts['nutrition_targets'] = db.execute(f"SELECT COUNT(*) FROM ({_export_query('nutrition_targets', 'fitness')})",
-                                                (USER_ID,)).fetchone()[0]
+                                                (current_user_id(),)).fetchone()[0]
     return counts
 
 
@@ -248,73 +248,73 @@ def deletion_preview(category: str) -> dict:
 
 
 def _clear_agent(db) -> None:
-    db.execute('DELETE FROM agent_tasks WHERE user_id=?', (USER_ID,))
-    db.execute("DELETE FROM diagnostic_reports WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM food_scan_jobs WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM media_assets WHERE owner_user_id=?", (USER_ID,))
-    db.execute("DELETE FROM recommendation_feedback WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM recommendation_sessions WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM chat_sessions WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM agent_runs WHERE user_id=?", (USER_ID,))
+    db.execute('DELETE FROM agent_tasks WHERE user_id=?', (current_user_id(),))
+    db.execute("DELETE FROM diagnostic_reports WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM food_scan_jobs WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM media_assets WHERE owner_user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM recommendation_feedback WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM recommendation_sessions WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM chat_sessions WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM agent_runs WHERE user_id=?", (current_user_id(),))
     db.execute("DELETE FROM agent_response_cache")
-    db.execute("DELETE FROM daily_checkins WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM agent_memories WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM agent_traces WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM decision_cards WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM daily_energy_snapshots WHERE user_id=?", (USER_ID,))
+    db.execute("DELETE FROM daily_checkins WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM agent_memories WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM agent_traces WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM decision_cards WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM daily_energy_snapshots WHERE user_id=?", (current_user_id(),))
 
 
 def _clear_devices(db) -> int:
-    db.execute("DELETE FROM sync_conflicts WHERE user_id=?", (USER_ID,))
+    db.execute("DELETE FROM sync_conflicts WHERE user_id=?", (current_user_id(),))
     db.execute('''DELETE FROM nutrition_targets WHERE user_id=? AND measurement_id IN
         (SELECT b.id FROM body_measurements b JOIN device_samples s ON s.id=b.device_sample_id
-         JOIN device_connections d ON d.id=s.connection_id WHERE d.user_id=b.user_id AND b.user_id=?)''', (USER_ID, USER_ID))
+         JOIN device_connections d ON d.id=s.connection_id WHERE d.user_id=b.user_id AND b.user_id=?)''', (current_user_id(), current_user_id()))
     imported = db.execute("""DELETE FROM body_measurements WHERE user_id=? AND device_sample_id IN
         (SELECT s.id FROM device_samples s JOIN device_connections c ON c.id=s.connection_id
-         WHERE c.user_id=?)""", (USER_ID, USER_ID)).rowcount
-    db.execute("DELETE FROM device_connections WHERE user_id=?", (USER_ID,))
+         WHERE c.user_id=?)""", (current_user_id(), current_user_id())).rowcount
+    db.execute("DELETE FROM device_connections WHERE user_id=?", (current_user_id(),))
     return imported
 
 
 def _clear_fitness(db) -> bool:
-    db.execute("DELETE FROM workout_sessions WHERE user_id=?", (USER_ID,))
-    db.execute("DELETE FROM user_plan_enrollments WHERE user_id=?", (USER_ID,))
+    db.execute("DELETE FROM workout_sessions WHERE user_id=?", (current_user_id(),))
+    db.execute("DELETE FROM user_plan_enrollments WHERE user_id=?", (current_user_id(),))
     removed_measurements = _clear_devices(db)
     return bool(removed_measurements)
 
 
 def _clear_profile(db) -> None:
     _clear_devices(db)
-    db.execute('DELETE FROM metabolic_calibrations WHERE user_id=?', (USER_ID,))
-    db.execute("DELETE FROM profile_field_events WHERE user_id=? AND field_key NOT LIKE 'privacy.%' AND field_key!='__privacy_initial'", (USER_ID,))
+    db.execute('DELETE FROM metabolic_calibrations WHERE user_id=?', (current_user_id(),))
+    db.execute("DELETE FROM profile_field_events WHERE user_id=? AND field_key NOT LIKE 'privacy.%' AND field_key!='__privacy_initial'", (current_user_id(),))
     for table in ("nutrition_targets", "body_measurements", "goals", "user_allergies",
                   "user_dietary_restrictions", "user_preferences", "dining_preferences"):
-        db.execute(f"DELETE FROM {table} WHERE user_id=?", (USER_ID,))
+        db.execute(f"DELETE FROM {table} WHERE user_id=?", (current_user_id(),))
     stamp = utc_now()
-    db.execute('DELETE FROM avatar_update_requests WHERE user_id=?', (USER_ID,))
+    db.execute('DELETE FROM avatar_update_requests WHERE user_id=?', (current_user_id(),))
     db.execute('''UPDATE profile_avatars SET image_base64=NULL,image_sha256=NULL,mime_type=NULL,width=NULL,height=NULL,
-        revision=revision+1,updated_at=? WHERE user_id=?''', (stamp, USER_ID))
-    db.execute('DELETE FROM plan_enrollment_requests WHERE user_id=?', (USER_ID,))
+        revision=revision+1,updated_at=? WHERE user_id=?''', (stamp, current_user_id()))
+    db.execute('DELETE FROM plan_enrollment_requests WHERE user_id=?', (current_user_id(),))
     db.execute('''UPDATE user_plan_enrollments SET training_snapshot_json=NULL,training_snapshot_cleared_at=?
-                  WHERE user_id=? AND training_snapshot_json IS NOT NULL''', (stamp, USER_ID))
+                  WHERE user_id=? AND training_snapshot_json IS NOT NULL''', (stamp, current_user_id()))
     db.execute("""UPDATE profiles SET birth_date=NULL,formula_sex=NULL,height_cm=NULL,
         activity_level='light',occupation_activity=NULL,average_steps_per_day=NULL,
         activity_profile_source=NULL,activity_profile_updated_at=NULL,activity_profile_revision=activity_profile_revision+1,
         profile_version=profile_version+1,preferences_revision=preferences_revision+1,
         preferences_updated_at=?,updated_at=?,bmr_method='mifflin',manual_bmr_kcal=NULL,
         activity_factor_override=NULL,target_locks_json='{}',target_eligibility='unknown',
-        target_eligibility_checked_at=NULL,tdee_method='activity',active_calibration_id=NULL WHERE user_id=?""", (stamp, stamp, USER_ID))
-    db.execute("UPDATE users SET display_name='我',updated_at=CURRENT_TIMESTAMP WHERE id=?", (USER_ID,))
+        target_eligibility_checked_at=NULL,tdee_method='activity',active_calibration_id=NULL WHERE user_id=?""", (stamp, stamp, current_user_id()))
+    db.execute("UPDATE users SET display_name='我',updated_at=CURRENT_TIMESTAMP WHERE id=?", (current_user_id(),))
     db.execute("""UPDATE training_profiles SET level='beginner',days_per_week=3,
         session_minutes=45,active_kcal_goal=300,equipment_json='[]',limitations_json='[]',
         goal_type=NULL,equipment_confirmed=0,pain_notes=NULL,liked_exercises_json='[]',avoided_exercises_json='[]',
         revision=revision+1,updated_at=?
-        WHERE user_id=?""", (stamp, USER_ID))
+        WHERE user_id=?""", (stamp, current_user_id()))
     from app.application.profile.service import _profile_state
     from app.application.profile import provenance
     after = _profile_state(db)
     keys = [key for key, desc in after['_field_descriptions'].items()
-            if desc['owner_id'] == USER_ID and not key.startswith('privacy.')]
+            if desc['owner_id'] == current_user_id() and not key.startswith('privacy.')]
     provenance.record_changes(db, None, after, keys, 'system_reset')
 
 
@@ -331,27 +331,27 @@ def delete_data(category: str, confirmation_phrase: str, *, before_delete=None) 
             if category in ("diet", "fitness", "agent", "profile", "all"):
                 _clear_agent(db)
             if category in ("diet", "all"):
-                db.execute('DELETE FROM metabolic_calibrations WHERE user_id=?', (USER_ID,))
-                db.execute("DELETE FROM audit_logs WHERE user_id=? AND entity_type='meal'", (USER_ID,))
-                db.execute("DELETE FROM meals WHERE user_id=?", (USER_ID,))
-                db.execute("DELETE FROM water_logs WHERE user_id=?", (USER_ID,))
-                db.execute('DELETE FROM water_day_versions WHERE user_id=?', (USER_ID,))
+                db.execute('DELETE FROM metabolic_calibrations WHERE user_id=?', (current_user_id(),))
+                db.execute("DELETE FROM audit_logs WHERE user_id=? AND entity_type='meal'", (current_user_id(),))
+                db.execute("DELETE FROM meals WHERE user_id=?", (current_user_id(),))
+                db.execute("DELETE FROM water_logs WHERE user_id=?", (current_user_id(),))
+                db.execute('DELETE FROM water_day_versions WHERE user_id=?', (current_user_id(),))
             if category in ("fitness", "all"):
                 refresh_target = _clear_fitness(db) and category == "fitness"
             if category in ("profile", "all"):
                 _clear_profile(db)
             if category == "all":
-                db.execute("DELETE FROM audit_logs WHERE user_id=?", (USER_ID,))
-                db.execute("DELETE FROM users WHERE id=?", (USER_ID,))
-                db.execute("INSERT INTO users(id,display_name) VALUES (?, '我')", (USER_ID,))
-                db.execute("INSERT INTO profiles(user_id) VALUES (?)", (USER_ID,))
-                db.execute("INSERT INTO training_profiles(user_id) VALUES (?)", (USER_ID,))
+                db.execute("DELETE FROM audit_logs WHERE user_id=?", (current_user_id(),))
+                db.execute("DELETE FROM users WHERE id=?", (current_user_id(),))
+                db.execute("INSERT INTO users(id,display_name) VALUES (?, '我')", (current_user_id(),))
+                db.execute("INSERT INTO profiles(user_id) VALUES (?)", (current_user_id(),))
+                db.execute("INSERT INTO training_profiles(user_id) VALUES (?)", (current_user_id(),))
             # Single-user outbox can contain deleted entities and dates.
             db.execute("DELETE FROM outbox_events")
             if category == 'all':
-                db.execute('INSERT INTO privacy_settings(user_id,version) VALUES (?,?)', (USER_ID, policy_version))
+                db.execute('INSERT INTO privacy_settings(user_id,version) VALUES (?,?)', (current_user_id(), policy_version))
             else:
-                db.execute('UPDATE privacy_settings SET version=? WHERE user_id=?', (policy_version, USER_ID))
+                db.execute('UPDATE privacy_settings SET version=? WHERE user_id=?', (policy_version, current_user_id()))
         chat_memory.clear_all()
         transports = revoke_sharing_locked()
     close_revoked(transports)

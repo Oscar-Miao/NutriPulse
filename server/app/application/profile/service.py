@@ -18,7 +18,7 @@ from app.application.profile import provenance, measurement_review, avatar
 from app.shared.errors import ApiError, require
 from app.shared.resource_version import expected_version, resource_version
 from app.shared.measurement_time import measurement_time_key
-from app.shared.util import USER_ID, as_json, json_value, new_id, number, today, utc_now, valid_date, valid_timestamp
+from app.shared.util import current_user_id, as_json, json_value, new_id, number, today, utc_now, valid_date, valid_timestamp
 
 
 def _age(birth_date: str, on: date) -> int:
@@ -50,21 +50,21 @@ def _profile_state(db) -> dict:
         p.profile_version, p.preferences_revision, p.preferences_updated_at, p.updated_at,
         p.bmr_method,p.manual_bmr_kcal,p.activity_factor_override,p.target_locks_json,
         p.target_eligibility,p.target_eligibility_checked_at,p.tdee_method,p.active_calibration_id
-        FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.id=?""", (USER_ID,)).fetchone())
-    measurement = row_dict(db.execute("SELECT * FROM current_body_measurements WHERE user_id=? ORDER BY measured_at_key DESC,sequence DESC LIMIT 1", (USER_ID,)).fetchone())
-    goal = row_dict(db.execute("SELECT * FROM goals WHERE user_id=? AND status='ACTIVE'", (USER_ID,)).fetchone())
+        FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.id=?""", (current_user_id(),)).fetchone())
+    measurement = row_dict(db.execute("SELECT * FROM current_body_measurements WHERE user_id=? ORDER BY measured_at_key DESC,sequence DESC LIMIT 1", (current_user_id(),)).fetchone())
+    goal = row_dict(db.execute("SELECT * FROM goals WHERE user_id=? AND status='ACTIVE'", (current_user_id(),)).fetchone())
     current_day = today(profile["timezone"])
     target = target_on(targets_in_range(db, current_day, current_day), current_day)
-    allergy_rows = list(db.execute('SELECT allergen_code,severity FROM user_allergies WHERE user_id=? AND active=1 ORDER BY allergen_code', (USER_ID,)))
+    allergy_rows = list(db.execute('SELECT allergen_code,severity FROM user_allergies WHERE user_id=? AND active=1 ORDER BY allergen_code', (current_user_id(),)))
     allergies = [r['allergen_code'] for r in allergy_rows]
     allergy_severities = {r['allergen_code']: r['severity'] for r in allergy_rows}
-    restrictions = [r[0] for r in db.execute("SELECT restriction_code FROM user_dietary_restrictions WHERE user_id=? AND active=1", (USER_ID,))]
+    restrictions = [r[0] for r in db.execute("SELECT restriction_code FROM user_dietary_restrictions WHERE user_id=? AND active=1", (current_user_id(),))]
     supported = set(ALLERGENS) | set(RESTRICTIONS) | {row[0] for row in db.execute('SELECT id FROM food_items')}
     dietary_review_issues = sorted((set(restrictions) - supported) | (set(allergies) - ALLERGENS.keys()))
-    preferences = [dict(r) for r in db.execute("SELECT category,value_code,weight FROM user_preferences WHERE user_id=? AND active=1", (USER_ID,))]
+    preferences = [dict(r) for r in db.execute("SELECT category,value_code,weight FROM user_preferences WHERE user_id=? AND active=1", (current_user_id(),))]
     dining = row_dict(db.execute("""SELECT max_cost_cny,max_cook_minutes,flavor_codes_json,flavor_weights_json,
-        preferred_scenario FROM dining_preferences WHERE user_id=?""", (USER_ID,)).fetchone())
-    training = row_dict(db.execute("SELECT * FROM training_profiles WHERE user_id=?", (USER_ID,)).fetchone())
+        preferred_scenario FROM dining_preferences WHERE user_id=?""", (current_user_id(),)).fetchone())
+    training = row_dict(db.execute("SELECT * FROM training_profiles WHERE user_id=?", (current_user_id(),)).fetchone())
     profile['version'] = resource_version(db, profile['profile_version'])
     profile['activity_profile_version'] = resource_version(db, profile.pop('activity_profile_revision'))
     preferences_version = resource_version(db, profile.pop('preferences_revision'))
@@ -75,7 +75,7 @@ def _profile_state(db) -> dict:
                                                   'tdee_method', 'active_calibration_id')}
     calibration = row_dict(db.execute('''SELECT id,period_start,period_end,tdee_kcal,method_version,
         source_fingerprint,created_at FROM metabolic_calibrations WHERE id=? AND user_id=?''',
-                                     (metabolism['active_calibration_id'], USER_ID)).fetchone())
+                                     (metabolism['active_calibration_id'], current_user_id())).fetchone())
     metabolism.update({'locked_fields': json_value(profile.pop('target_locks_json'), {}),
                        'version': profile['version'], 'updated_at': profile['updated_at']})
     if dining:
@@ -155,7 +155,7 @@ def update_profile(data: dict) -> dict:
         require(not (previous['goal'] and previous['target']) or not missing,
                 '现有营养目标生效期间不能清空当前算法需要的资料')
         stamp = utc_now()
-        db.execute('UPDATE users SET display_name=?,updated_at=? WHERE id=?', (merged['display_name'], stamp, USER_ID))
+        db.execute('UPDATE users SET display_name=?,updated_at=? WHERE id=?', (merged['display_name'], stamp, current_user_id()))
         db.execute('''UPDATE profiles SET birth_date=?,formula_sex=?,height_cm=?,activity_level=?,
             occupation_activity=?,average_steps_per_day=?,activity_profile_source=?,activity_profile_updated_at=?,
             activity_profile_revision=activity_profile_revision+?,
@@ -164,7 +164,7 @@ def update_profile(data: dict) -> dict:
                     merged['occupation_activity'], merged['average_steps_per_day'],
                     'user_reported' if activity_changed else p['activity_profile_source'],
                     stamp if activity_changed else p['activity_profile_updated_at'],
-                    int(activity_changed), stamp, USER_ID))
+                    int(activity_changed), stamp, current_user_id()))
         provenance.record_changes(db, previous, _profile_state(db), ('profile.' + key for key in changes), 'manual')
         _refresh_target_if_ready(db)
     return get_profile()
@@ -180,10 +180,10 @@ def _training_catalog(db) -> dict:
             if '→' in value:
                 names.add(exercise_name(value.split('→', 1)[1]))
     for row in db.execute('''SELECT s.overrides_json FROM plan_session_instances s JOIN user_plan_enrollments e
-                            ON e.id=s.enrollment_id WHERE e.user_id=?''', (USER_ID,)):
+                            ON e.id=s.enrollment_id WHERE e.user_id=?''', (current_user_id(),)):
         names.update(exercise_name(value['replacement']) for value in json.loads(row[0]))
     names.update(row[0] for row in db.execute('''SELECT DISTINCT s.exercise_name FROM exercise_sets s
-        JOIN workout_sessions w ON w.id=s.session_id WHERE w.user_id=?''', (USER_ID,)))
+        JOIN workout_sessions w ON w.id=s.session_id WHERE w.user_id=?''', (current_user_id(),)))
     return {'goals': TRAINING_GOALS, 'equipment': list(EQUIPMENT), 'exercises': sorted(names)}
 
 
@@ -239,7 +239,7 @@ def set_training_profile(data: dict) -> dict:
                    (selected['level'], selected['days_per_week'], selected['session_minutes'],
                     as_json(selected['equipment']), as_json(selected['limitations']), selected['active_kcal_goal'],
                     selected['goal_type'], selected['equipment_confirmed'], selected['pain_notes'],
-                    as_json(selected['liked_exercises']), as_json(selected['avoided_exercises']), utc_now(), USER_ID))
+                    as_json(selected['liked_exercises']), as_json(selected['avoided_exercises']), utc_now(), current_user_id()))
         provenance.record_changes(db, previous, _profile_state(db), ('training.' + key for key in changes), 'manual')
     return get_profile()
 
@@ -273,7 +273,7 @@ def preview_measurement(data: dict) -> dict:
 
 def _manual_measurement_time_available(db, stamp: str) -> None:
     if db.execute('''SELECT 1 FROM body_measurements WHERE user_id=? AND source_type='manual'
-            AND measured_at_key=measurement_time_key(?) LIMIT 1''', (USER_ID, stamp)).fetchone() is not None:
+            AND measured_at_key=measurement_time_key(?) LIMIT 1''', (current_user_id(), stamp)).fetchone() is not None:
         raise ApiError('MEASUREMENT_TIME_CONFLICT', '该时刻已有手工测量，请核对历史或修正实际测量时间；不会覆盖已有记录', 409)
 
 
@@ -291,7 +291,7 @@ def add_measurement(data: dict, idempotency_key: str | None = None) -> dict:
         if version != resource_version(db, 0):
             raise ApiError('VERSION_CONFLICT', '个人数据或隐私设置已变化，请读取测量历史后再决定是否新增记录', 409)
         existing = db.execute('SELECT input_hash FROM body_measurements WHERE user_id=? AND idempotency_key=?',
-                              (USER_ID, idempotency_key)).fetchone() if idempotency_key is not None else None
+                              (current_user_id(), idempotency_key)).fetchone() if idempotency_key is not None else None
         if existing:
             if existing['input_hash'] != digest:
                 raise ApiError('VERSION_CONFLICT', '同一测量请求键不能用于不同内容', 409)
@@ -305,7 +305,7 @@ def add_measurement(data: dict, idempotency_key: str | None = None) -> dict:
             ident = new_id()
             db.execute('''INSERT INTO body_measurements(id,user_id,measured_at,weight_kg,body_fat_pct,waist_cm,
                 source_type,idempotency_key,input_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)''',
-                       (ident, USER_ID, candidate['measured_at'], candidate['weight_kg'], candidate['body_fat_pct'],
+                       (ident, current_user_id(), candidate['measured_at'], candidate['weight_kg'], candidate['body_fat_pct'],
                         candidate['waist_cm'], 'manual', idempotency_key, digest, utc_now()))
             provenance.record_measurement(db, ident, None, 'manual')
             _refresh_target_if_ready(db)
@@ -329,14 +329,14 @@ def list_measurements(limit=50, cursor=None) -> dict:
         expected_version(position)
     with connect() as db:
         db.execute('BEGIN')
-        revision = db.execute('SELECT revision FROM measurement_history_versions WHERE user_id=?', (USER_ID,)).fetchone()[0]
+        revision = db.execute('SELECT revision FROM measurement_history_versions WHERE user_id=?', (current_user_id(),)).fetchone()[0]
         history_version = resource_version(db, revision)
-        where, args = 'user_id=?', [USER_ID]
+        where, args = 'user_id=?', [current_user_id()]
         if position is not None:
             if position['version'] != history_version:
                 raise ApiError('VERSION_CONFLICT', '测量历史或比较依据已变化，请重新读取历史后继续翻页；未保存输入保留', 409)
             anchor = db.execute('''SELECT rowid AS sequence,measured_at_key AS instant
-                FROM body_measurements WHERE user_id=? AND id=?''', (USER_ID, position['after'])).fetchone()
+                FROM body_measurements WHERE user_id=? AND id=?''', (current_user_id(), position['after'])).fetchone()
             require(anchor is not None, '测量历史游标未指向有效记录')
             if anchor['instant'] is None:
                 where += ' AND measured_at_key IS NULL AND rowid<?'
@@ -344,7 +344,7 @@ def list_measurements(limit=50, cursor=None) -> dict:
             else:
                 where += ' AND (measured_at_key<? OR measured_at_key IS NULL OR (measured_at_key=? AND rowid<?))'
                 args.extend((anchor['instant'], anchor['instant'], anchor['sequence']))
-        total = db.execute('SELECT COUNT(*) FROM body_measurements WHERE user_id=?', (USER_ID,)).fetchone()[0]
+        total = db.execute('SELECT COUNT(*) FROM body_measurements WHERE user_id=?', (current_user_id(),)).fetchone()[0]
         version = resource_version(db, 0)
         rows = [dict(row) for row in db.execute(f'''SELECT id,measured_at,weight_kg,body_fat_pct,waist_cm,source_type,
             device_sample_id,created_at,source_revision,replaces_measurement_id,weight_source_version_id,fat_source_version_id,
@@ -353,7 +353,7 @@ def list_measurements(limit=50, cursor=None) -> dict:
             (SELECT newer.id FROM body_measurements newer WHERE newer.replaces_measurement_id=body_measurements.id) AS superseded_by,
             CASE WHEN measured_at_key IS NULL THEN 'unknown' ELSE 'known' END AS time_status
             FROM body_measurements WHERE {where}
-            ORDER BY measured_at_key DESC,rowid DESC LIMIT ?''', (USER_ID, USER_ID, *args, limit + 1))]
+            ORDER BY measured_at_key DESC,rowid DESC LIMIT ?''', (current_user_id(), current_user_id(), *args, limit + 1))]
         has_more = len(rows) > limit
         rows = rows[:limit]
         next_cursor = base64.urlsafe_b64encode(as_json({'version': history_version,
@@ -382,10 +382,10 @@ def set_goal(data: dict) -> dict:
         require(target_date is None or target_date >= inputs['effective_date'], '新目标日期不能早于档案时区的今天')
         ident = new_id()
         current_date = inputs['effective_date']
-        db.execute("UPDATE goals SET status='ENDED',end_date=? WHERE user_id=? AND status='ACTIVE'", (current_date, USER_ID))
+        db.execute("UPDATE goals SET status='ENDED',end_date=? WHERE user_id=? AND status='ACTIVE'", (current_date, current_user_id()))
         db.execute("""INSERT INTO goals(id,user_id,goal_type,start_date,target_weight_kg,target_date,
             calorie_adjustment,calorie_adjustment_override,status,created_at) VALUES (?,?,?,?,?,?,?,?,'ACTIVE',?)""",
-            (ident, USER_ID, goal_type, current_date, target_weight, target_date,
+            (ident, current_user_id(), goal_type, current_date, target_weight, target_date,
              inputs['calorie_adjustment_kcal'], adjustment, utc_now()))
         provenance.record_changes(db, previous, _profile_state(db), ('goal.' + key for key in provenance.GOAL_FIELDS), 'manual')
         if proposed:
@@ -584,7 +584,7 @@ def _preference_values(db, data: dict) -> tuple[dict, list[dict]]:
         scenario = dining.get("preferred_scenario", "self_cook")
         require(scenario in (*SCENARIOS, 'any'), "偏好场景无效")
     current_grades = {row['allergen_code']: row['severity'] for row in db.execute(
-        'SELECT allergen_code,severity FROM user_allergies WHERE user_id=? AND active=1', (USER_ID,))}
+        'SELECT allergen_code,severity FROM user_allergies WHERE user_id=? AND active=1', (current_user_id(),))}
     grades = data.get('allergy_severities')
     require('allergy_severities' not in data or isinstance(grades, dict) and all(
         key in ALLERGENS and isinstance(value, str) and value in SEVERITIES for key, value in grades.items()),
@@ -652,7 +652,7 @@ def _preference_values(db, data: dict) -> tuple[dict, list[dict]]:
 
 def _preferences_preview(db, data: dict) -> dict:
     values, mappings = _preference_values(db, data)
-    revision = db.execute('SELECT preferences_revision FROM profiles WHERE user_id=?', (USER_ID,)).fetchone()[0]
+    revision = db.execute('SELECT preferences_revision FROM profiles WHERE user_id=?', (current_user_id(),)).fetchone()[0]
     if resource_version(db, revision) != values['version']:
         raise ApiError('VERSION_CONFLICT', '饮食偏好或过敏限制已变化，请读取最新设置后再编辑', 409)
     warnings = ['严重程度为用户自报；所有等级（包括未分级）均作为硬约束排除，不代表餐厅配料或交叉接触已核实。']
@@ -680,16 +680,16 @@ def set_preferences(data: dict) -> dict:
             raise ApiError('VERSION_CONFLICT', '限制、分级或映射已变化，请重新预览并确认', 409)
         values = proposal['values']
         previous = _profile_state(db)
-        notes = {row['allergen_code']: row['notes'] for row in db.execute('SELECT allergen_code,notes FROM user_allergies WHERE user_id=?', (USER_ID,))}
-        db.execute('DELETE FROM user_allergies WHERE user_id=?', (USER_ID,))
-        db.execute('DELETE FROM user_dietary_restrictions WHERE user_id=?', (USER_ID,))
-        db.execute('DELETE FROM user_preferences WHERE user_id=?', (USER_ID,))
+        notes = {row['allergen_code']: row['notes'] for row in db.execute('SELECT allergen_code,notes FROM user_allergies WHERE user_id=?', (current_user_id(),))}
+        db.execute('DELETE FROM user_allergies WHERE user_id=?', (current_user_id(),))
+        db.execute('DELETE FROM user_dietary_restrictions WHERE user_id=?', (current_user_id(),))
+        db.execute('DELETE FROM user_preferences WHERE user_id=?', (current_user_id(),))
         db.executemany('INSERT INTO user_allergies(id,user_id,allergen_code,severity,notes) VALUES (?,?,?,?,?)',
-            [(new_id(), USER_ID, code, values['allergy_severities'][code], notes.get(code)) for code in values['allergies']])
+            [(new_id(), current_user_id(), code, values['allergy_severities'][code], notes.get(code)) for code in values['allergies']])
         db.executemany('INSERT INTO user_dietary_restrictions(id,user_id,restriction_code,kind) VALUES (?,?,?,?)',
-            [(new_id(), USER_ID, code, 'pattern' if code in RESTRICTIONS else 'avoid') for code in values['restrictions']])
+            [(new_id(), current_user_id(), code, 'pattern' if code in RESTRICTIONS else 'avoid') for code in values['restrictions']])
         db.executemany('INSERT INTO user_preferences(id,user_id,category,value_code,weight) VALUES (?,?,?,?,?)',
-            [(new_id(), USER_ID, row['category'], row['value_code'], row['weight']) for row in values['preferences']])
+            [(new_id(), current_user_id(), row['category'], row['value_code'], row['weight']) for row in values['preferences']])
         dining = values.get('dining')
         if dining is not None:
             db.execute("""INSERT INTO dining_preferences(user_id,max_cost_cny,max_cook_minutes,
@@ -698,10 +698,10 @@ def set_preferences(data: dict) -> dict:
                 max_cook_minutes=excluded.max_cook_minutes,flavor_codes_json=excluded.flavor_codes_json,
                 flavor_weights_json=excluded.flavor_weights_json,
                 preferred_scenario=excluded.preferred_scenario,updated_at=CURRENT_TIMESTAMP""",
-                (USER_ID, dining['max_cost_cny'], dining['max_cook_minutes'], as_json(dining['flavors']),
+                (current_user_id(), dining['max_cost_cny'], dining['max_cook_minutes'], as_json(dining['flavors']),
                  as_json(dining['flavor_weights']), dining['preferred_scenario']))
         db.execute('UPDATE profiles SET preferences_revision=preferences_revision+1,preferences_updated_at=? WHERE user_id=?',
-                   (utc_now(), USER_ID))
+                   (utc_now(), current_user_id()))
         keys = {'diet.allergies', 'diet.allergy_severities', 'diet.restrictions', 'diet.preferences'}
         if dining is not None:
             keys.update('dining.' + key for key in provenance.DINING_FIELDS)
@@ -756,12 +756,12 @@ def _persist_target(db, target, inputs: dict, goal_id: str) -> None:
     day = inputs["effective_date"]
     previous_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
     db.execute('''UPDATE nutrition_targets SET effective_to=? WHERE user_id=? AND effective_from<=?
-        AND (effective_to IS NULL OR effective_to>=?)''', (previous_day, USER_ID, day, day))
+        AND (effective_to IS NULL OR effective_to>=?)''', (previous_day, current_user_id(), day, day))
     ident = new_id()
     db.execute("""INSERT INTO nutrition_targets(id,user_id,effective_from,kcal,bmr_kcal,tdee_kcal,
         carb_g,protein_g,fat_g,algorithm_version,input_snapshot_json,goal_id,
         measurement_id,profile_version,fiber_g,water_ml,locked_fields_json,calibration_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (ident, USER_ID, day, target['target_kcal'], target['bmr_kcal'], target['tdee_kcal'],
+        (ident, current_user_id(), day, target['target_kcal'], target['bmr_kcal'], target['tdee_kcal'],
          target['carb_g'], target['protein_g'], target['fat_g'], target['algorithm_version'],
          as_json(inputs), goal_id, inputs["measurement_id"], inputs["profile_version"],
          target['fiber_g'], target['water_ml'], as_json(target['locked_fields']), inputs['calibration_id']))

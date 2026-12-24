@@ -14,7 +14,7 @@ from app.infrastructure.db.database import connect, transaction
 from app.shared.errors import ApiError, require
 from app.shared.measurement_time import measurement_time_key
 from app.shared.resource_version import expected_version, resource_version
-from app.shared.util import USER_ID, as_json, new_id, today, utc_now
+from app.shared.util import current_user_id, as_json, new_id, today, utc_now
 
 
 def _fingerprint(value: dict) -> str:
@@ -44,7 +44,7 @@ def _snapshot(db, state: dict, options: dict) -> tuple[dict, list[str]]:
         SUM(i.kcal) AS kcal FROM meals m LEFT JOIN meal_items i ON i.meal_id=m.id
         WHERE m.user_id=? AND m.status='CONSUMED' AND m.deleted_at IS NULL
           AND m.local_date BETWEEN ? AND ? GROUP BY m.id ORDER BY m.local_date,m.id''',
-                                           (USER_ID, start.isoformat(), end.isoformat()))]
+                                           (current_user_id(), start.isoformat(), end.isoformat()))]
     totals = {}
     issues = []
     for meal in meals:
@@ -64,11 +64,11 @@ def _snapshot(db, state: dict, options: dict) -> tuple[dict, list[str]]:
     fat_sources = {row['owner_id']: row for row in db.execute('''SELECT e.* FROM profile_field_events e
         WHERE e.user_id=? AND e.field_key='measurement.body_fat_pct' AND e.rowid=(SELECT MAX(current.rowid)
           FROM profile_field_events current WHERE current.user_id=e.user_id AND current.field_key=e.field_key
-          AND current.owner_id=e.owner_id)''', (USER_ID,))}
+          AND current.owner_id=e.owner_id)''', (current_user_id(),))}
     raw_rows = db.execute('''SELECT b.id,b.measured_at,b.measured_at_key,b.weight_kg,b.body_fat_pct,b.source_type,b.device_sample_id,
         s.local_date AS device_local_date,s.start_at AS device_weight_time,s.value AS device_weight_value FROM current_body_measurements b
         LEFT JOIN device_samples s ON s.id=b.device_sample_id WHERE b.user_id=?
-        ORDER BY b.measured_at_key DESC,b.sequence DESC''', (USER_ID,))
+        ORDER BY b.measured_at_key DESC,b.sequence DESC''', (current_user_id(),))
     for row in raw_rows:
         info = {key: row[key] for key in ('id', 'source_type', 'device_sample_id')}
         info['source_sample_ids'] = [row['device_sample_id']] if row['device_sample_id'] and row['device_local_date'] is not None else []
@@ -229,7 +229,7 @@ def apply(data: dict) -> dict:
             snapshot = proposal['snapshot']
             db.execute('''INSERT INTO metabolic_calibrations(id,user_id,period_start,period_end,tdee_kcal,
                 method_version,source_fingerprint,snapshot_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)''',
-                (ident, USER_ID, snapshot['period_start'], snapshot['period_end'], snapshot['result']['tdee_kcal'],
+                (ident, current_user_id(), snapshot['period_start'], snapshot['period_end'], snapshot['result']['tdee_kcal'],
                  METHOD_VERSION, proposal['source_fingerprint'], as_json(snapshot), utc_now()))
             db.executemany('INSERT INTO metabolic_calibration_meals(calibration_id,meal_id) VALUES (?,?)',
                            [(ident, row['id']) for row in snapshot['meals']])
@@ -241,7 +241,7 @@ def apply(data: dict) -> dict:
             db.executemany('INSERT INTO metabolic_calibration_source_samples(calibration_id,sample_id) VALUES (?,?)',
                            [(ident, sample_id) for sample_id in sorted(sample_ids)])
         db.execute('''UPDATE profiles SET tdee_method=?,active_calibration_id=?,profile_version=profile_version+1,
-            updated_at=? WHERE user_id=?''', (method, ident, utc_now(), USER_ID))
+            updated_at=? WHERE user_id=?''', (method, ident, utc_now(), current_user_id()))
         after = _profile_state(db)
         provenance.record_changes(db, state, after, {'metabolism.tdee_method'}, 'manual')
         provenance.record_changes(db, state, after, ('calibration.' + key for key in provenance.CALIBRATION_FIELDS), 'calculated')
@@ -256,14 +256,14 @@ def history() -> dict:
         db.execute('BEGIN')
         state = _profile_state(db)
         rows = [dict(row) for row in db.execute('''SELECT id,period_start,period_end,tdee_kcal,method_version,
-            created_at FROM metabolic_calibrations WHERE user_id=? ORDER BY created_at DESC,rowid DESC LIMIT 20''', (USER_ID,))]
+            created_at FROM metabolic_calibrations WHERE user_id=? ORDER BY created_at DESC,rowid DESC LIMIT 20''', (current_user_id(),))]
         return {key: state[key] for key in ('metabolism', 'calibration', 'target', 'goal')} | {'items': rows}
 
 
 def detail(ident: str) -> dict:
     require(isinstance(ident, str) and re.fullmatch(r'[0-9a-f]{32}', ident) is not None, '校准标识无效')
     with connect() as db:
-        row = db.execute('SELECT * FROM metabolic_calibrations WHERE id=? AND user_id=?', (ident, USER_ID)).fetchone()
+        row = db.execute('SELECT * FROM metabolic_calibrations WHERE id=? AND user_id=?', (ident, current_user_id())).fetchone()
     if row is None:
         raise ApiError('NOT_FOUND', '校准记录不存在或已清除', 404)
     record = dict(row)

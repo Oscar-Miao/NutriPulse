@@ -13,7 +13,7 @@ import threading
 from app.infrastructure.db.database import transaction
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure
-from app.shared.util import USER_ID, valid_date
+from app.shared.util import current_user_id, valid_date
 
 
 CONSUMER = 'energy-cache-v1'
@@ -38,11 +38,11 @@ def _invalidate(db, event) -> None:
         # Existing device events describe a connection, not all changed dates.
         # Weight imports can also change future targets. In this single-user
         # contract invalidate that user's cache, rather than inventing dates.
-        db.execute('DELETE FROM daily_energy_snapshots WHERE user_id=?', (USER_ID,))
+        db.execute('DELETE FROM daily_energy_snapshots WHERE user_id=?', (current_user_id(),))
         return
     else:
         raise ApiError('UNSUPPORTED_EVENT', 'No consumer for this Outbox event')
-    db.execute('DELETE FROM daily_energy_snapshots WHERE user_id=? AND local_date=?', (USER_ID, day))
+    db.execute('DELETE FROM daily_energy_snapshots WHERE user_id=? AND local_date=?', (current_user_id(), day))
 
 
 def process_one() -> dict | None:
