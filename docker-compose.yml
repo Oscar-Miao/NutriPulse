@@ -6,6 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: nutripulse-server
+    init: true
     restart: unless-stopped
     env_file:
       - .env

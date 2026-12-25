@@ -26,7 +26,7 @@ RUN mkdir -p /app/data/backups
 WORKDIR /app/server
 EXPOSE 8787
 
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/v1/health', timeout=3)"
+HEALTHCHECK --interval=60s --timeout=5s --start-period=10s --retries=3 \
+  CMD python -c "import signal,socket;signal.alarm(4);s=socket.create_connection(('127.0.0.1',8787),3);s.sendall(b'GET /api/v1/health HTTP/1.0\r\nHost: localhost\r\n\r\n');r=s.recv(64);s.close();assert b' 200 ' in r"
 
 CMD ["python", "run.py"]

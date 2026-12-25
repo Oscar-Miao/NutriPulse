@@ -10,7 +10,7 @@ import re
 import sqlite3
 import threading
 
-from app.infrastructure.db.database import transaction
+from app.infrastructure.db.database import connect, transaction
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure
 from app.shared.util import current_user_id, valid_date
@@ -49,6 +49,12 @@ def process_one() -> dict | None:
     """Worker entry and exception boundary; return one durable delivery result."""
     now = datetime.now(timezone.utc)
     stamp = now.isoformat(timespec='seconds')
+    # Fast read-only probe avoids acquiring a SQLite BEGIN IMMEDIATE write lock while idle.
+    with connect() as probe:
+        has_due = probe.execute('''SELECT 1 FROM outbox_events WHERE status IN ('PENDING','RETRY')
+            AND (next_retry_at IS NULL OR datetime(next_retry_at)<=datetime(?)) LIMIT 1''', (stamp,)).fetchone()
+    if has_due is None:
+        return None
     with transaction() as db:
         event = db.execute('''SELECT * FROM outbox_events WHERE status IN ('PENDING','RETRY')
             AND (next_retry_at IS NULL OR datetime(next_retry_at)<=datetime(?)) ORDER BY rowid LIMIT 1''',
@@ -99,6 +105,7 @@ def start_outbox_worker() -> tuple[threading.Event, threading.Thread]:
     stop = threading.Event()
 
     def loop():
+        idle_wait = 1.0
         while not stop.is_set():
             try:
                 result = process_one()
@@ -106,10 +113,13 @@ def start_outbox_worker() -> tuple[threading.Event, threading.Thread]:
                 # If SQLite cannot even record a failed attempt, its enclosing
                 # transaction rolls back. The pending row survives for recovery.
                 log_failure('Outbox worker database boundary failed', error)
-                stop.wait(1)
+                stop.wait(2)
             else:
                 if result is None:
-                    stop.wait(1)
+                    stop.wait(idle_wait)
+                    idle_wait = min(idle_wait * 1.5, 5.0)
+                else:
+                    idle_wait = 1.0
 
     thread = threading.Thread(target=loop, name='outbox-delivery', daemon=True)
     thread.start()

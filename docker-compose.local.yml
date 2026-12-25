@@ -6,6 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: nutripulse-local
+    init: true
     restart: unless-stopped
     environment:
       NUTRIPULSE_MODE: cloud
