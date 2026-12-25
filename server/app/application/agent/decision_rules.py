@@ -1,10 +1,13 @@
-"""今日决策卡的确定性规则（§2.7）——面向对象版本：抽象规则 + 三个可替换实现。
+"""今日决策卡的确定性规则（R1-R5）——面向对象策略模式实现（报告第 7 & 16 章）。
 
-`DecisionRule` 定义协议（rule_id / priority / evaluate），`BudgetRule`、`ProteinRule`、
-`RepeatRule` 各自封装条件与卡片文案；`evaluate()` 按优先级遍历规则，命中即返回。
-新增规则只需实现 `DecisionRule` 并加入 `RULES`，不改服务代码（开闭原则）。
+`DecisionRule` 定义统一抽象协议（rule_id / priority / evaluate）：
+- R4 `ElasticRecoveryRule`（priority=0，反断签弹性止损）：低精力/伤痛/雨天 + 今日有计划训练 → 主动顺延或降级为 10 分钟恢复拉伸；
+- R1 `BudgetRule`（priority=1）：剩余预算不足但仍有计划餐 → 移除最高热量计划餐；
+- R2 `ProteinRule`（priority=2）：力量训练日蛋白缺口 → 推荐最高蛋白安全菜谱；
+- R3 `RepeatRule`（priority=3）：计划餐近 7 天重复 ≥ 3 次 → 替换为未吃过的安全候选；
+- R5 `MicroActivationRule`（priority=5，零摩擦防破窗）：连续 ≥ 2 天未训练且当日步数偏低 → 推送 10 分钟最小微行动。
 
-规则只读决策上下文、不写库；模型（若配置）只负责润色结论，未配置时使用这里的模板文案。
+新增规则只需实现 `DecisionRule` 子类并加入 `RULES`，不修改服务编排代码（开闭原则）。
 """
 from __future__ import annotations
 
@@ -15,6 +18,8 @@ MIN_MEAL_KCAL = 250.0
 PROTEIN_GAP_RATIO = 0.6
 REPEAT_THRESHOLD = 3
 MAX_CARDS_PER_DAY = 2
+INACTIVE_DAYS_THRESHOLD = 2
+LOW_STEPS_THRESHOLD = 2000
 
 
 def _kcal(value) -> str:
@@ -30,6 +35,57 @@ class DecisionRule(ABC):
     @abstractmethod
     def evaluate(self, ctx: dict) -> dict | None:
         """命中返回卡片草案（rule_id/action/title/reason/evidence/params/alternatives），否则 None。"""
+
+
+class ElasticRecoveryRule(DecisionRule):
+    """R4（反断签弹性止损）：低精力、伤痛不适或雨天，且今日有未完成计划训练 → 主动顺延或改恢复拉伸。"""
+
+    rule_id = "R4"
+    priority = 0
+
+    def evaluate(self, ctx: dict) -> dict | None:
+        session = ctx.get("today_scheduled_session")
+        if not session:
+            return None
+        checkin = ctx.get("checkin")
+        weather = ctx.get("weather")
+        triggers: list[str] = []
+        evidence: list[dict] = [{"label": "原定训练", "value": f"{session['plan_name']} · {session['title']}"}]
+
+        if checkin:
+            if checkin.get("energy_level") == 1:
+                triggers.append("低精力/疲惫")
+                evidence.append({"label": "今日状态", "value": "低电量 / 疲惫"})
+            injury_tags = [t for t in checkin.get("tags", []) if t in ("膝盖不适", "肩颈酸痛", "腰背不适", "身体酸痛", "受伤", "生病")]
+            if injury_tags:
+                triggers.append("、".join(injury_tags))
+                evidence.append({"label": "身体不适", "value": "、".join(injury_tags)})
+            if "熬夜" in checkin.get("tags", []) or "加班" in checkin.get("tags", []):
+                busy = [t for t in checkin.get("tags", []) if t in ("熬夜", "加班")]
+                triggers.append("、".join(busy))
+                evidence.append({"label": "生活负荷", "value": "、".join(busy)})
+        if weather and weather.get("is_rainy"):
+            triggers.append(f"天气{weather.get('condition', '有雨')}")
+            evidence.append({"label": "实时天气", "value": f"{weather.get('city', '')} {weather.get('condition', '有雨')} {weather.get('temperature_c', '')}°C".strip()})
+
+        if not triggers:
+            return None
+
+        reason_tag = "、".join(dict.fromkeys(triggers))
+        return {
+            "rule_id": self.rule_id,
+            "priority": self.priority,
+            "action": "reschedule_session",
+            "title": f"今天{reason_tag}，建议把「{session['title']}」弹性顺延并改做 10 分钟恢复",
+            "reason": "状态不佳时硬撑容易受伤或中断计划。顺延高强度训练、保住恢复度本身就是自律，同意一键帮你改期吗？",
+            "evidence": evidence,
+            "params": {
+                "session_id": session["id"],
+                "session_title": session["title"],
+                "mode": "shift_or_recover",
+            },
+            "alternatives": [],
+        }
 
 
 class BudgetRule(DecisionRule):
@@ -145,7 +201,62 @@ class RepeatRule(DecisionRule):
             }
 
 
-RULES: tuple[DecisionRule, ...] = (BudgetRule(), ProteinRule(), RepeatRule())
+class MicroActivationRule(DecisionRule):
+    """R5（零摩擦防破窗）：连续停练 ≥ 2 天且今日步数偏低 → 主动降级为 10 分钟微激活行动。"""
+
+    rule_id = "R5"
+    priority = 5
+
+    def evaluate(self, ctx: dict) -> dict | None:
+        if float(ctx.get("workout_minutes") or 0) > 0:
+            return None
+        days_since = ctx.get("days_since_last_workout")
+        today_steps = ctx.get("today_steps")
+        has_history = bool(ctx.get("has_workout_history"))
+        checkin = ctx.get("checkin")
+
+        # Require an explicit inactivity signal (history >= 2d ago, or synced low steps with check-in)
+        inactive_enough = has_history and days_since is not None and days_since >= INACTIVE_DAYS_THRESHOLD
+        low_steps_signal = today_steps is not None and today_steps < LOW_STEPS_THRESHOLD
+        if not (inactive_enough and (today_steps is None or low_steps_signal)):
+            if not (checkin is not None and low_steps_signal):
+                return None
+
+        injury = bool(checkin and any(t in ("膝盖不适", "受伤", "生病") for t in checkin.get("tags", [])))
+        activity_title = "5 分钟坐姿肩颈与呼吸放松" if injury else "下楼轻松散步 10 分钟"
+        workout_type = "yoga" if injury else "walking"
+        minutes = 5 if injury else 10
+        evidence = []
+        if days_since is not None:
+            evidence.append({"label": "停练间隔", "value": f"已连续 {days_since} 天未记录训练"})
+        if today_steps is not None:
+            evidence.append({"label": "今日步数", "value": f"{today_steps} 步（偏低）"})
+        evidence.append({"label": "最小行动", "value": activity_title})
+
+        return {
+            "rule_id": self.rule_id,
+            "priority": self.priority,
+            "action": "micro_activation",
+            "title": f"不用追求完美大课，今天先完成「{activity_title}」激活一下？",
+            "reason": "连续几天没动最容易产生负罪感而彻底放弃。把门槛降到最低，只要动起来就是胜利。",
+            "evidence": evidence,
+            "params": {
+                "workout_type": workout_type,
+                "intensity": "low",
+                "minutes": minutes,
+                "label": activity_title,
+            },
+            "alternatives": [],
+        }
+
+
+RULES: tuple[DecisionRule, ...] = (
+    ElasticRecoveryRule(),
+    BudgetRule(),
+    ProteinRule(),
+    RepeatRule(),
+    MicroActivationRule(),
+)
 
 
 def evaluate(ctx: dict, rules: tuple[DecisionRule, ...] = RULES) -> dict | None:

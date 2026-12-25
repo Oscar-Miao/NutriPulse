@@ -9,6 +9,7 @@ import '../../ui/snapshot_data.dart';
 import 'meal_editor.dart';
 import 'scan_page.dart';
 import 'photo_draft_panel.dart';
+import 'checkin_panel.dart';
 import 'decision_card_panel.dart';
 
 class DietPage extends StatefulWidget {
@@ -35,7 +36,7 @@ class _DietPageState extends State<DietPage> {
       load: () => app.api.get('/nutrition/days/$day'),
       errorBuilder: (error) => PageBody(
         children: [
-          title('饮食日记', subtitle: '$day · 电脑服务未连接'),
+          title('饮食日记', subtitle: '$day · 云端服务未连接'),
           Panel(
             child: Column(
               children: [
@@ -56,7 +57,7 @@ class _DietPageState extends State<DietPage> {
           ),
           banner(
             '拍照识餐',
-            '联网 Agent 需要电脑服务在线',
+            '联网 Agent 需要云端服务在线',
             Icons.camera_alt_outlined,
             () => chooseScan(context, day),
           ),
@@ -66,161 +67,223 @@ class _DietPageState extends State<DietPage> {
       builder: (data, readOnly) {
         final summary = data.obj('summary'),
             energy = summary.obj('energy'),
-            target = summary.obj('target');
+            target = summary.obj('target'),
+            macros = summary.obj('macros');
         final hasTarget = summary['has_target'] == true;
+        final intakeKcal = energy.n('intake_kcal');
+        final targetKcal = target.n('kcal');
+        final remainingKcal = energy.n('remaining_kcal');
+        final activityKcal = energy.n('activity_kcal');
+        final proteinG = macros.n('protein_g');
+        final targetProtein = target.n('protein_g');
+        final carbG = macros.n('carb_g');
+        final fatG = macros.n('fat_g');
+        final waterMl = summary.n('water_ml');
+        final targetWater = target.n('water_ml');
+        const weekdays = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+        final dateEyebrow =
+            '${date.month}月${date.day}日 ${weekdays[date.weekday - 1]}';
+
         return PageBody(
           readOnly: readOnly,
           refresh: () async => app.refresh(),
           children: [
             title(
-              '${userNow().hour < 11
-                  ? '早安'
-                  : userNow().hour < 18
-                  ? '午安'
-                  : '晚上好'}，朋友 👋',
-              subtitle: 'DIET HUB · 控摄入，看结构',
-              trailing: pill(
-                '${date.month}月${date.day}日⌄',
-                onTap: () async {
-                  final selected = await showDatePicker(
-                    context: context,
-                    initialDate: date,
-                    firstDate: DateTime(2020),
-                    lastDate: userToday().add(const Duration(days: 90)),
-                  );
-                  if (selected != null && mounted) {
-                    setState(() {
-                      date = selected;
-                      dateRevision++;
-                    });
-                  }
-                },
+              '摘要',
+              subtitle: dateEyebrow,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  pill(
+                    '${date.month}月${date.day}日',
+                    onTap: () async {
+                      final selected = await showDatePicker(
+                        context: context,
+                        initialDate: date,
+                        firstDate: DateTime(2020),
+                        lastDate: userToday().add(const Duration(days: 90)),
+                      );
+                      if (selected != null && mounted) {
+                        setState(() {
+                          date = selected;
+                          dateRevision++;
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: () => app.navigate(4),
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFE5E5EA),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.person_rounded,
+                        size: 18,
+                        color: P.ink,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             const PendingBanner('meal'),
             const PendingBanner('water'),
             DecisionCardPanel(date: day),
-            Panel(
-              child: Column(
+            section(
+              '置顶',
+              trailing: TextButton(
+                onPressed: () => mealSheet(context, day, 'lunch'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text('记一餐'),
+              ),
+            ),
+            // Proposal 3: Apple Health 2x2 Bento Summary Grid (pixel-aligned equal heights)
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      '今日能量预算',
-                      style: TextStyle(
-                        color: P.deepGreen,
-                        fontWeight: FontWeight.w700,
-                      ),
+                  Expanded(
+                    child: BentoMetricCard(
+                      icon: Icons.eco_rounded,
+                      tint: remainingKcal < 0 ? P.red : P.green,
+                      label: '剩余热量',
+                      value: hasTarget ? display(energy['remaining_kcal']) : '--',
+                      unit: '千卡',
+                      footer: hasTarget
+                          ? '已摄 ${display(intakeKcal)} / ${display(targetKcal)}'
+                          : '待设定阶段目标',
+                      progress: hasTarget && targetKcal > 0
+                          ? (intakeKcal / targetKcal).clamp(0, 1)
+                          : 0,
+                      onTap: () => app.navigate(3),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: 174,
-                    height: 174,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        SizedBox.expand(
-                          child: CircularProgressIndicator(
-                            value: hasTarget && target.n('kcal') > 0
-                                ? (energy.n('intake_kcal') / target.n('kcal'))
-                                      .clamp(0, 1)
-                                : 0,
-                            strokeWidth: 12,
-                            color: P.green,
-                            backgroundColor: P.softGreen,
-                            strokeCap: StrokeCap.round,
-                          ),
-                        ),
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Text(
-                              '还可摄入',
-                              style: TextStyle(color: P.muted, fontSize: 12),
-                            ),
-                            Text(
-                              hasTarget
-                                  ? display(energy['remaining_kcal'])
-                                  : '--',
-                              style: TextStyle(
-                                fontSize: 36,
-                                fontWeight: FontWeight.w800,
-                                color: energy.n('remaining_kcal') < 0
-                                    ? P.red
-                                    : P.deepGreen,
-                              ),
-                            ),
-                            const Text(
-                              'kcal',
-                              style: TextStyle(color: P.muted),
-                            ),
-                          ],
-                        ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: BentoMetricCard(
+                      icon: Icons.local_fire_department_rounded,
+                      tint: P.red,
+                      label: '活动能量',
+                      value: display(activityKcal),
+                      unit: '千卡',
+                      footer: hasTarget
+                          ? '额外调整 +${display(energy['activity_adjustment_kcal'])}'
+                          : '点击查看训练',
+                      sparkBars: [
+                        180,
+                        240,
+                        160,
+                        290,
+                        210,
+                        150,
+                        activityKcal > 0 ? activityKcal : 40,
                       ],
+                      onTap: () => app.navigate(1),
                     ),
                   ),
-                  const SizedBox(height: 17),
-                  Text(
-                    '目标 ${display(target['kcal'])} · 已摄入 ${display(energy['intake_kcal'])} · 运动 ${display(energy['activity_kcal'])}',
-                    style: const TextStyle(fontSize: 12, color: P.muted),
-                  ),
-                  if (hasTarget)
-                    note(
-                      '超出日常基准的活动调整 +${display(energy['activity_adjustment_kcal'])} kcal；普通活动已包含在 TDEE 中。',
-                    ),
-                  const SizedBox(height: 17),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F8FC),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        macro(
-                          '碳水',
-                          summary.obj('macros')['carb_g'],
-                          target['carb_g'],
-                          P.carb,
-                        ),
-                        macro(
-                          '蛋白质',
-                          summary.obj('macros')['protein_g'],
-                          target['protein_g'],
-                          P.blue,
-                        ),
-                        macro(
-                          '脂肪',
-                          summary.obj('macros')['fat_g'],
-                          target['fat_g'],
-                          P.yellow,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (summary.n('incomplete_macro_items') > 0)
-                    note(
-                      '${summary['incomplete_macro_items']} 项食物的宏量未完整填写，占比仅统计已知值',
-                      color: P.red,
-                    ),
-                  if (!hasTarget)
-                    note('该日期暂无营养目标：请完善个人身体档案并选择阶段目标，或确认所选日期在阶段目标有效期内。'),
                 ],
               ),
             ),
+            const SizedBox(height: 10),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: BentoMetricCard(
+                      icon: Icons.restaurant_rounded,
+                      tint: P.cyan,
+                      label: '蛋白质',
+                      value: display(proteinG),
+                      unit: targetProtein > 0
+                          ? '/ ${display(targetProtein)}克'
+                          : '克',
+                      footer:
+                          '碳水 ${display(carbG)}g · 脂肪 ${display(fatG)}g',
+                      progress: targetProtein > 0
+                          ? (proteinG / targetProtein).clamp(0, 1)
+                          : 0,
+                      onTap: () => app.navigate(2),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: BentoMetricCard(
+                      icon: Icons.water_drop_rounded,
+                      tint: P.blue,
+                      label: '今日饮水',
+                      value: display(waterMl),
+                      unit: 'ml',
+                      footer: targetWater > 0
+                          ? '目标 ${display(targetWater)} ml'
+                          : '点此快速补水',
+                      progress: targetWater > 0
+                          ? (waterMl / targetWater).clamp(0, 1)
+                          : 0,
+                      onTap: () => runTask(context, () async {
+                        await persistAndSend(
+                          app,
+                          'water',
+                          PendingWrite('/water-logs', {
+                            'local_date': day,
+                            'amount_ml': 250,
+                          }),
+                        );
+                      }),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Panel(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  _macroColumn('碳水', macros['carb_g'], target['carb_g'], P.carb),
+                  Container(width: 0.5, height: 42, color: P.line),
+                  _macroColumn(
+                    '蛋白质',
+                    macros['protein_g'],
+                    target['protein_g'],
+                    P.cyan,
+                  ),
+                  Container(width: 0.5, height: 42, color: P.line),
+                  _macroColumn('脂肪', macros['fat_g'], target['fat_g'], P.yellow),
+                ],
+              ),
+            ),
+            if (summary.n('incomplete_macro_items') > 0)
+              note(
+                '${summary['incomplete_macro_items']} 项食物的宏量未完整填写，占比仅统计已知值',
+                color: P.red,
+              ),
+            if (!hasTarget)
+              note('该日期暂无营养目标：请在「浏览」中完善身体档案并选择阶段目标。'),
+            CheckinPanel(date: day),
             banner(
-              '极速拍照打卡',
-              'AI 识别食物，核对克数与热量后入账',
+              '拍照识餐',
+              'AI 识别食物与克数，核对后入账',
               Icons.camera_alt_outlined,
               () => chooseScan(context, day),
+              color: P.green,
             ),
             PhotoDraftPanel(date: day),
             section(
               '今日饮食',
               trailing: Text(
                 '${data.rows('meals').length} 条记录',
-                style: const TextStyle(color: P.muted, fontSize: 12),
+                style: const TextStyle(color: P.secondary, fontSize: 12.5),
               ),
             ),
             for (final meal in mealNames.entries)
@@ -364,7 +427,12 @@ class _DietPageState extends State<DietPage> {
     );
   }
 
-  Widget macro(String label, dynamic value, dynamic target, Color color) {
+  Widget _macroColumn(
+    String label,
+    dynamic value,
+    dynamic target,
+    Color color,
+  ) {
     final remaining = value is num && target is num ? target - value : null;
     final percentage = value is num && target is num && target > 0
         ? value * 100 / target
@@ -372,31 +440,47 @@ class _DietPageState extends State<DietPage> {
     return Expanded(
       child: Column(
         children: [
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontWeight: FontWeight.w700,
-              fontSize: 12,
-            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  color: color,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '${display(percentage)}%',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: percentage != null && percentage > 100
+                      ? P.red
+                      : P.secondary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 5),
+          const SizedBox(height: 3),
           Text(
             '${display(value, 1)} / ${display(target)}g',
-            style: const TextStyle(fontSize: 11),
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: P.ink,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
           ),
           Text(
             '剩余 ${display(remaining, 1)}g',
             style: TextStyle(
               fontSize: 11,
-              color: remaining != null && remaining < 0 ? P.red : P.muted,
-            ),
-          ),
-          Text(
-            '${display(percentage)}%',
-            style: TextStyle(
-              fontSize: 11,
-              color: percentage != null && percentage > 100 ? P.red : P.muted,
+              color: remaining != null && remaining < 0 ? P.red : P.secondary,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],

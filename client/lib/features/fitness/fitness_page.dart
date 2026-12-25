@@ -55,7 +55,7 @@ class _FitnessPageState extends State<FitnessPage> {
       revision: app.revision + filterRevision,
       errorBuilder: (error) => PageBody(
         children: [
-          title('今日训练', subtitle: '电脑服务未连接'),
+          title('今日训练', subtitle: '云端服务未连接'),
           Panel(
             child: Column(
               children: [Text(error.toString()), action('重新连接', app.refresh)],
@@ -95,12 +95,12 @@ class _FitnessPageState extends State<FitnessPage> {
           refresh: () async => app.refresh(),
           children: [
             title(
-              '今日训练',
-              subtitle: 'FITNESS HUB · 做训练，看容量',
+              '训练',
+              subtitle: '${userToday().month}月${userToday().day}日 · 活动与计划',
               trailing: pill(
-                '${userToday().month}月${userToday().day}日',
+                '目标 ${display(summary['activity_goal_kcal'])} 千卡',
                 color: P.red,
-                background: const Color(0xFFFFEEEE),
+                background: P.softRed,
               ),
             ),
             const WorkoutPendingBanner(),
@@ -108,33 +108,93 @@ class _FitnessPageState extends State<FitnessPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  section(
-                    '活动能量',
-                    trailing: pill(
-                      '目标 ${display(summary['activity_goal_kcal'])} kcal',
-                      color: P.red,
-                      background: const Color(0xFFFFEEEE),
-                    ),
-                  ),
-                  Text(
-                    '${display(summary.obj('energy')['activity_kcal'])} kcal',
-                    style: const TextStyle(
-                      fontSize: 35,
-                      fontWeight: FontWeight.w800,
-                      color: P.red,
-                    ),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.local_fire_department_rounded,
+                        size: 16,
+                        color: P.red,
+                      ),
+                      const SizedBox(width: 5),
+                      const Expanded(
+                        child: Text(
+                          '活动能量',
+                          style: TextStyle(
+                            color: P.red,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '目标 ${display(summary['activity_goal_kcal'])} 千卡',
+                        style: const TextStyle(fontSize: 12, color: P.secondary),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 10),
-                  LinearProgressIndicator(
-                    value: summary.n('activity_goal_kcal') > 0
-                        ? (summary.obj('energy').n('activity_kcal') /
-                                  summary.n('activity_goal_kcal'))
-                              .clamp(0, 1)
-                        : 0,
-                    color: P.red,
-                    backgroundColor: const Color(0xFFFFEEEE),
-                    minHeight: 8,
-                    borderRadius: BorderRadius.circular(6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
+                            Text(
+                              display(summary.obj('energy')['activity_kcal']),
+                              style: const TextStyle(
+                                fontSize: 34,
+                                fontWeight: FontWeight.w700,
+                                color: P.ink,
+                                letterSpacing: -0.6,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            const Text(
+                              '千卡',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: P.secondary,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(
+                        width: 96,
+                        height: 36,
+                        child: CustomPaint(
+                          painter: MicroBarPainter([
+                            180,
+                            290,
+                            140,
+                            310,
+                            260,
+                            120,
+                            summary.obj('energy').n('activity_kcal') > 0
+                                ? summary.obj('energy').n('activity_kcal')
+                                : 40,
+                          ], P.red),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(
+                      value: summary.n('activity_goal_kcal') > 0
+                          ? (summary.obj('energy').n('activity_kcal') /
+                                    summary.n('activity_goal_kcal'))
+                                .clamp(0, 1)
+                          : 0,
+                      color: P.red,
+                      backgroundColor: P.track,
+                      minHeight: 6,
+                    ),
                   ),
                   const SizedBox(height: 22),
                   Row(
@@ -257,7 +317,7 @@ class _FitnessPageState extends State<FitnessPage> {
                         contentPadding: EdgeInsets.zero,
                         title: Text(s.s('title')),
                         subtitle: Text(
-                          '${s['scheduled_date']} · ${s['status']}',
+                          '${s['scheduled_date']} · ${_sessionStatusLabel(s.s('status'))}',
                         ),
                         trailing:
                             s['scheduled_date'] == day &&
@@ -360,7 +420,7 @@ class _FitnessPageState extends State<FitnessPage> {
                   children: [
                     section(item.s('name')),
                     note(
-                      '${item['level']} · ${item['weeks']} 周 · 每周 ${item['days_per_week']} 天',
+                      '${_planLevelLabel(item.s('level'))} · ${item['weeks']} 周 · 每周 ${item['days_per_week']} 天',
                     ),
                     Text(item.s('description')),
                     if (item['profile_match'] != null) ...[
@@ -393,6 +453,22 @@ class _FitnessPageState extends State<FitnessPage> {
     );
   }
 }
+
+String _sessionStatusLabel(String status) => switch (status) {
+  'SCHEDULED' => '待完成',
+  'COMPLETED' => '已完成',
+  'PARTIAL' => '部分完成',
+  'SKIPPED' => '已跳过',
+  _ => status,
+};
+
+String _planLevelLabel(String level) => switch (level) {
+  'beginner' => '入门',
+  'intermediate' => '进阶',
+  'advanced' => '高阶',
+  'recovery' => '恢复',
+  _ => level,
+};
 
 Future<void> estimateSheet(BuildContext context) async {
   final app = AppScope.of(context);
@@ -502,8 +578,8 @@ Future<void> cardioSheet(BuildContext context, {Json? session}) async {
 }
 
 Future<void> recoverySheet(BuildContext context, String id) async {
-  final app = AppScope.of(context),
-      data = await AppScope.of(context).api.get('/workouts/$id/recovery');
+  final app = AppScope.of(context);
+  final data = await app.api.get('/workouts/$id/recovery');
   if (!context.mounted) return;
   await showModalBottomSheet(
     context: context,
@@ -662,7 +738,7 @@ Future<void> sessionSheet(BuildContext context, Json session) async {
           children: [
             title(
               session.s('title'),
-              subtitle: '${session['scheduled_date']} · ${session['status']}',
+              subtitle: '${session['scheduled_date']} · ${_sessionStatusLabel(session.s('status'))}',
             ),
             if (session['training_context'] != null) ...[
               note(session.obj('training_context').s('notice')),

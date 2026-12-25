@@ -9,7 +9,7 @@ from app.infrastructure.db.database import connect, transaction
 from app.shared.errors import ApiError, require
 from app.shared.measurement_time import measurement_time_key
 from app.shared.resource_version import expected_version, resource_version
-from app.shared.util import USER_ID, as_json, new_id, utc_now
+from app.shared.util import current_user_id, as_json, new_id, utc_now
 
 
 PROFILE_FIELDS = {
@@ -78,13 +78,13 @@ def describe(db, state: dict) -> dict:
             if reference and owner:
                 fields[key][reference] = owner
     p, m, g, t, c = (state[key] for key in ('profile', 'measurement', 'goal', 'target', 'calibration'))
-    add('基础档案', 'profile', p, PROFILE_FIELDS, USER_ID)
+    add('基础档案', 'profile', p, PROFILE_FIELDS, current_user_id())
     avatar = state['avatar']
-    add('基础身份', 'avatar', avatar, {'image_sha256': ('当前头像指纹', None)}, USER_ID,
+    add('基础身份', 'avatar', avatar, {'image_sha256': ('当前头像指纹', None)}, current_user_id(),
         source='manual', source_ref='avatar-upload-v1', can_review=False,
         effective_at=avatar['updated_at'], updated_at=avatar['updated_at'])
-    add('代谢设置', 'metabolism', state['metabolism'], METABOLISM_FIELDS, USER_ID)
-    add('营养锁定', 'lock', state['metabolism']['locked_fields'], LOCK_FIELDS, USER_ID)
+    add('代谢设置', 'metabolism', state['metabolism'], METABOLISM_FIELDS, current_user_id())
+    add('营养锁定', 'lock', state['metabolism']['locked_fields'], LOCK_FIELDS, current_user_id())
     measured_at, issue = _measurement_time(m['measured_at']) if m else (None, None)
     add('身体测量', 'measurement', m, MEASUREMENT_FIELDS, m['id'] if m else None,
         reference='measurement_id', source='manual' if m and m['source_type'] == 'manual' else 'device',
@@ -101,11 +101,11 @@ def describe(db, state: dict) -> dict:
         g['id'] if g else None, reference='goal_id', source='manual' if g and g['calorie_adjustment_override'] is not None else 'calculated',
         source_ref='goal-default-or-override-v1',
         intrinsic=True, can_review=False)
-    add('训练偏好', 'training', state['training'], TRAINING_FIELDS, USER_ID)
+    add('训练偏好', 'training', state['training'], TRAINING_FIELDS, current_user_id())
     add('饮食限制与偏好', 'diet', {key: state[key] for key in ('allergies', 'allergy_severities', 'restrictions', 'preferences')},
         {'allergies': ('过敏原列表', None), 'allergy_severities': ('过敏原自报严重程度', None),
-         'restrictions': ('忌口列表', None), 'preferences': ('饮食偏好权重', None)}, USER_ID)
-    add('饮食限制与偏好', 'dining', state['dining'], DINING_FIELDS, USER_ID)
+         'restrictions': ('忌口列表', None), 'preferences': ('饮食偏好权重', None)}, current_user_id())
+    add('饮食限制与偏好', 'dining', state['dining'], DINING_FIELDS, current_user_id())
     add('当前目标快照', 'target', t, TARGET_FIELDS, t['id'] if t else None, reference='target_id',
         source='calculated', source_ref=t['algorithm_version'] if t else None,
         effective_at=t['effective_from'] if t else None, updated_at=t['created_at'] if t else None,
@@ -119,15 +119,15 @@ def describe(db, state: dict) -> dict:
             fields['target.' + key]['source'] = 'manual'
             fields['target.' + key]['source_ref'] = 'locked-field-snapshot'
     for row in db.execute('''SELECT id,provider,status,scopes_json,sync_cursor,last_synced_at
-        FROM device_connections WHERE user_id=? ORDER BY rowid''', (USER_ID,)):
+        FROM device_connections WHERE user_id=? ORDER BY rowid''', (current_user_id(),)):
         connection = dict(row)
         connection['scopes'] = json.loads(connection.pop('scopes_json'))
         add('设备', 'device.' + connection['id'], connection, CONNECTION_FIELDS, connection['id'],
             reference='connection_id', source='runtime', source_ref=connection['provider'], can_review=False)
     privacy = dict(db.execute('''SELECT agent_sharing_enabled,chat_retention_days,photo_retention_days
-        FROM privacy_settings WHERE user_id=?''', (USER_ID,)).fetchone())
+        FROM privacy_settings WHERE user_id=?''', (current_user_id(),)).fetchone())
     privacy['agent_sharing_enabled'] = bool(privacy['agent_sharing_enabled'])
-    add('隐私', 'privacy', privacy, PRIVACY_FIELDS, USER_ID, can_review=False)
+    add('隐私', 'privacy', privacy, PRIVACY_FIELDS, current_user_id(), can_review=False)
     return fields
 
 
@@ -164,7 +164,7 @@ def attach(db, state: dict) -> dict:
     latest = {(row['field_key'], row['owner_id']): row for row in db.execute(f'''
         SELECT e.* FROM profile_field_events e WHERE e.rowid IN (
           SELECT MAX(rowid) FROM profile_field_events WHERE user_id=? AND owner_id IN ({placeholders})
-          GROUP BY field_key,owner_id)''', (USER_ID, *owners))}
+          GROUP BY field_key,owner_id)''', (current_user_id(), *owners))}
     initialized = {}
     for (key, owner), row in latest.items():
         if key in INITIAL_KEYS:
@@ -192,7 +192,7 @@ def _append(db, desc: dict, meta: dict, event_type: str) -> None:
     db.execute('''INSERT INTO profile_field_events(id,user_id,field_key,owner_id,group_name,label,unit,value_json,
         source,source_ref,effective_at,updated_at,verification,reviewed_at,time_issue,event_type,recorded_at,
         measurement_id,goal_id,target_id,calibration_id,connection_id,sample_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-        (new_id(), USER_ID, desc['field'], desc['owner_id'], desc['group'], desc['label'], desc['unit'], as_json(desc['value']),
+        (new_id(), current_user_id(), desc['field'], desc['owner_id'], desc['group'], desc['label'], desc['unit'], as_json(desc['value']),
          *(meta[key] for key in ('source', 'source_ref', 'effective_at', 'updated_at', 'verification', 'reviewed_at', 'time_issue')),
          event_type, utc_now(), *(desc[ref] for ref in REFERENCES)))
 
@@ -228,7 +228,7 @@ def record_changes(db, before: dict | None, after: dict, keys, source: str) -> b
 def record_measurement(db, ident: str, previous: dict | None, source: str, samples: dict | None = None) -> bool:
     from app.application.profile.service import _profile_state
     state = _profile_state(db)
-    row = dict(db.execute('SELECT * FROM body_measurements WHERE id=? AND user_id=?', (ident, USER_ID)).fetchone())
+    row = dict(db.execute('SELECT * FROM body_measurements WHERE id=? AND user_id=?', (ident, current_user_id())).fetchone())
     after = attach(db, state | {'measurement': row})
     before = attach(db, state | {'measurement': previous}) if previous is not None else None
     if samples is not None:
@@ -373,7 +373,7 @@ def history(field: str, limit='20', offset='0') -> dict:
         placeholders = ','.join('?' for _ in INITIAL_KEYS)
         selection = f'''user_id=? AND (field_key=? OR (field_key IN ({placeholders})
             AND json_type(value_json,?) IS NOT NULL))'''
-        args = (USER_ID, field, *INITIAL_KEYS, '$."' + field + '"')
+        args = (current_user_id(), field, *INITIAL_KEYS, '$."' + field + '"')
         total, revision = db.execute('SELECT COUNT(*),MAX(rowid) FROM profile_field_events WHERE ' + selection, args).fetchone()
         version = _hash([resource_version(db, 0), field, total, revision])
         rows = db.execute('SELECT * FROM profile_field_events WHERE ' + selection + ' ORDER BY rowid DESC LIMIT ? OFFSET ?',

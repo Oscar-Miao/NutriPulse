@@ -1,0 +1,32 @@
+# Cloud / Cloudflare Tunnel deployment (attaches to existing netkeeper_default network)
+# Public HTTPS route: https://nutripulse.dorachan.top -> http://nutripulse-server:8787
+services:
+  nutripulse-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nutripulse-server
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NUTRIPULSE_MODE: cloud
+      NUTRIPULSE_HOST: 0.0.0.0
+      NUTRIPULSE_PORT: "8787"
+      NUTRIPULSE_DB: /app/data/nutripulse.sqlite3
+      NUTRIPULSE_BACKUP_DIR: /app/data/backups
+      NUTRIPULSE_REPORT_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - nutripulse_data:/app/data
+    networks:
+      - netkeeper_default
+
+volumes:
+  nutripulse_data:
+
+networks:
+  netkeeper_default:
+    external: true

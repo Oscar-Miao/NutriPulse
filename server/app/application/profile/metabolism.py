@@ -11,7 +11,7 @@ from app.infrastructure.agent.sharing import POLICY_LOCK
 from app.infrastructure.db.database import connect, transaction
 from app.shared.errors import ApiError, require
 from app.shared.resource_version import expected_version, resource_version
-from app.shared.util import USER_ID, as_json, number, utc_now
+from app.shared.util import current_user_id, as_json, number, utc_now
 
 
 def _values(data: dict) -> dict:
@@ -108,10 +108,10 @@ def update(data: dict) -> dict:
             profile_version=profile_version+1,updated_at=? WHERE user_id=?''',
                    (values['bmr_method'], values['manual_bmr_kcal'], values['activity_factor_override'],
                     as_json(values['locked_fields']), values['target_eligibility'],
-                    stamp if values['target_eligibility'] != 'unknown' else None, stamp, USER_ID))
+                    stamp if values['target_eligibility'] != 'unknown' else None, stamp, current_user_id()))
         if values['target_eligibility'] != 'eligible':
             db.execute('UPDATE nutrition_targets SET suspended_at=? WHERE user_id=? AND suspended_at IS NULL',
-                       (stamp, USER_ID))
+                       (stamp, current_user_id()))
         keys = {'metabolism.' + key for key in provenance.METABOLISM_FIELDS if key != 'tdee_method'}
         keys.update('lock.' + key for key in provenance.LOCK_FIELDS)
         provenance.record_changes(db, state, _profile_state(db), keys, 'manual')

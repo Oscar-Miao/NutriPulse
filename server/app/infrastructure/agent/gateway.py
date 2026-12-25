@@ -11,17 +11,24 @@ from app.infrastructure.agent.sharing import SharingLease, sharing_enabled
 
 
 def configured() -> bool:
-    return bool(os.environ.get("NUTRIPULSE_AGENT_URL")) and sharing_enabled()
+    if os.environ.get("NUTRIPULSE_AGENT_URL"):
+        return sharing_enabled()
+    from app.infrastructure.llm.openai_provider import LLMConfig
+    return LLMConfig.from_env().has_credentials and sharing_enabled()
 
 
 def invoke(agent_type: str, payload: dict, timeout: int = 45, *, operation: AgentOperation | None = None) -> dict:
-    """Call a configured HTTPS agent gateway using a stable JSON envelope.
+    """Call configured legacy HTTPS agent gateway, or fall back to OpenAI-compatible LLM provider.
 
     Request: {"agent_type": "food_vision|food_chat|meal_recommendation|diagnosis|workout_recovery", "input": {...}}
     Response: a JSON object specific to the agent type, documented in server/README.md.
     """
     url = os.environ.get("NUTRIPULSE_AGENT_URL", "")
     if not url:
+        from app.infrastructure.llm import build_default_provider
+        from app.infrastructure.llm.openai_provider import LLMConfig
+        if LLMConfig.from_env().has_credentials:
+            return build_default_provider().invoke(agent_type, payload, timeout, operation=operation)
         raise ApiError("AGENT_UNAVAILABLE", "尚未配置联网 Agent 服务", 503)
     if not url.startswith("https://") and not url.startswith("http://127.0.0.1:"):
         raise ApiError("AGENT_CONFIGURATION_ERROR", "Agent 地址必须使用 HTTPS 或本机回环地址", 503)

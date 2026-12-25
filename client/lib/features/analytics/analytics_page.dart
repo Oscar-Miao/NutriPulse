@@ -67,7 +67,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
           readOnly: readOnly,
           refresh: () async => app.refresh(),
           children: [
-            title('数据洞察', subtitle: 'ANALYTICS HUB · 看见每一天的改变'),
+            title('数据', subtitle: '能量趋势、宏量结构与周报'),
             SizedBox(
               width: double.infinity,
               child: SegmentedButton<String>(
@@ -197,7 +197,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                   note('BMR 为基础代谢参考线；总消耗使用服务端 TDEE 与活动去重结果。'),
                   if (targetDays < days)
                     note(
-                      '仅 $targetDays / $days 天有营养目标；缺少目标的日期不计算消耗与净差。',
+                      '仅 ${targetDays.round()} / ${days.round()} 天有营养目标；缺少目标的日期不计算消耗与净差。',
                       color: P.red,
                     ),
                   TextButton(

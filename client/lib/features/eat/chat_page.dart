@@ -5,7 +5,7 @@ import '../../core/agent_call.dart';
 import '../../core/data.dart';
 import '../../ui/design.dart';
 
-Future<void> openChat(BuildContext context) async {
+Future<void> openChat(BuildContext context, {String? initialPrompt}) async {
   final app = AppScope.of(context);
   final saved = await app.device.read('chat:${app.api.baseUrl}');
   String id;
@@ -20,14 +20,17 @@ Future<void> openChat(BuildContext context) async {
   if (context.mounted) {
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => ChatPage(id: id)),
+      MaterialPageRoute(
+        builder: (_) => ChatPage(id: id, initialPrompt: initialPrompt),
+      ),
     );
   }
 }
 
 class ChatPage extends StatefulWidget {
   final String id;
-  const ChatPage({super.key, required this.id});
+  final String? initialPrompt;
+  const ChatPage({super.key, required this.id, this.initialPrompt});
   @override
   State<ChatPage> createState() => _ChatPageState();
 }
@@ -43,6 +46,15 @@ class _ChatPageState extends State<ChatPage> {
   bool allowExit = false, exiting = false;
   bool observing = false;
   bool? historyRetained;
+  @override
+  void initState() {
+    super.initState();
+    final seed = widget.initialPrompt?.trim();
+    if (seed != null && seed.isNotEmpty) {
+      input.text = seed;
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -198,7 +210,7 @@ class _ChatPageState extends State<ChatPage> {
             !await confirm(
               context,
               '未能确认关闭对话',
-              '$e\n电脑端任务最多运行 60 秒，仍然离开？',
+              '$e\n云端任务最多运行 60 秒，仍然离开？',
               label: '离开',
             )) {
           return;
@@ -238,7 +250,7 @@ class _ChatPageState extends State<ChatPage> {
           child: Column(
             children: [
               if (historyRetained == false)
-                note('本次对话不保存到历史；退出或确认后清除电脑内存上下文，闲置 30 分钟后失效。'),
+                note('本次对话不保存到历史；退出或确认后清除云端会话上下文，闲置 30 分钟后失效。'),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.all(20),

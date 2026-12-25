@@ -81,7 +81,7 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "nutripulse/device").setMethodCallHandler { call, reply ->
             when (call.method) {
                 "settings" -> boundary(reply) {
-                    mapOf("url" to prefs.getString("server_url", "http://10.0.2.2:8787"), "token" to tokens.read())
+                    mapOf("url" to prefs.getString("server_url", "https://nutripulse.dorachan.top"), "token" to tokens.read())
                 }
                 "configure" -> boundary(reply) {
                     tokens.write(call.argument<String>("token")!!)

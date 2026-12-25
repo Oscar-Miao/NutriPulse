@@ -11,7 +11,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.api.http import Handler, NutriPulseServer
-from app.infrastructure.auth.pairing import PairingManager
 from app.infrastructure.db.database import connect, migrate
 from app.infrastructure.db.seed import seed
 from app.application.profile.service import update_profile, add_measurement, set_goal, get_profile, preview_goal
@@ -237,33 +236,6 @@ class HttpBlackBoxTest(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(failure))
         self.assertEqual(self.call("GET", "/diagnostics/logs?limit=0")[0], 400)
         self.assertEqual(self.call("GET", "/diagnostics/logs?limit=nan")[0], 400)
-
-    def test_pairing_issues_short_lived_device_token_without_admin_access(self):
-        self.server.pairing = PairingManager()
-        code = self.server.pairing.issue_code()["code"]
-        status, paired = self.call("POST", "/auth/pair", {"code": code}, authenticated=False)
-        self.assertEqual(status, 201)
-        device_token = paired["data"]["access_token"]
-        headers = {"Authorization": f"Bearer {device_token}"}
-        self.assertEqual(self.call("GET", "/profile", authenticated=False,
-                                   extra_headers=headers)[0], 200)
-        self.assertEqual(self.call("POST", "/auth/pair-code", {}, authenticated=False,
-                                   extra_headers=headers)[0], 401)
-        self.assertEqual(self.call("POST", "/auth/pair", {"code": code}, authenticated=False)[0], 410)
-        new_code = self.call("POST", "/auth/pair-code", {})[1]["data"]["code"]
-        self.assertNotEqual(code, new_code)
-        status, logs = self.call("GET", "/diagnostics/logs")
-        self.assertEqual(status, 200)
-        exported = json.dumps(logs["data"])
-        self.assertNotIn(code, exported)
-        self.assertNotIn(device_token, exported)
-        second_token = self.call("POST", "/auth/pair", {"code": new_code},
-                                 authenticated=False)[1]["data"]["access_token"]
-        self.assertEqual(self.call("POST", "/privacy/delete", {"category": "all",
-            "confirmation_phrase": "DELETE_ALL"}, authenticated=False,
-            extra_headers={"Authorization": f"Bearer {second_token}"})[0], 200)
-        self.assertEqual(self.call("GET", "/profile", authenticated=False,
-            extra_headers={"Authorization": f"Bearer {second_token}"})[0], 401)
 
     def test_training_plan_catalog_http_exposes_versioned_guidance(self):
         status, result = self.call("GET", "/training-plans")

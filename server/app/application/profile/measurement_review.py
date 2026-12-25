@@ -5,7 +5,7 @@ from bisect import bisect_left, bisect_right
 from decimal import Decimal
 from itertools import groupby
 
-from app.shared.util import USER_ID
+from app.shared.util import current_user_id
 from app.shared.measurement_time import measurement_time_ns, format_measurement_time
 
 
@@ -32,8 +32,8 @@ def records(db) -> dict:
         FROM body_measurements m LEFT JOIN profile_field_events e ON e.rowid=(
             SELECT p.rowid FROM profile_field_events p WHERE p.user_id=m.user_id AND p.owner_id=m.id
             AND p.field_key='measurement.body_fat_pct' ORDER BY p.rowid DESC LIMIT 1)
-        WHERE m.user_id=? ORDER BY m.rowid DESC''', (USER_ID,))]
-    current_ids = {row[0] for row in db.execute('SELECT id FROM current_body_measurements WHERE user_id=?', (USER_ID,))}
+        WHERE m.user_id=? ORDER BY m.rowid DESC''', (current_user_id(),))]
+    current_ids = {row[0] for row in db.execute('SELECT id FROM current_body_measurements WHERE user_id=?', (current_user_id(),))}
     for row in rows:
         moment = _moment(row['measured_at'])
         row['_times'] = {key: moment for key in FIELDS}

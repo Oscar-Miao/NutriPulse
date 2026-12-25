@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.domain.entities import DecisionCard
 from app.infrastructure.db.database import connect, transaction
-from app.shared.util import as_json, json_value
+from app.shared.util import as_json, current_user_id, json_value
 
 
 class DecisionCardRepository:
@@ -34,11 +34,19 @@ class DecisionCardRepository:
                               (user_id, day)).fetchall()
         return [row["rule_id"] for row in rows]
 
+    def delete_pending_for(self, user_id: str, day: str) -> int:
+        with transaction() as db:
+            cur = db.execute(
+                "DELETE FROM decision_cards WHERE user_id=? AND local_date=? AND status='PENDING'",
+                (user_id, day),
+            )
+            return cur.rowcount
+
     def add(self, card: DecisionCard) -> None:
         with transaction() as db:
             db.execute("""INSERT INTO decision_cards(id,user_id,local_date,trigger,rule_id,status,
                 payload_json,evidence_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)""",
-                       (card.id, "local-user", card.local_date, card.trigger, card.rule_id, card.status,
+                       (card.id, current_user_id(), card.local_date, card.trigger, card.rule_id, card.status,
                         as_json(card.payload()), as_json(list(card.evidence)), card.created_at))
 
     def get(self, user_id: str, card_id: str) -> DecisionCard | None:

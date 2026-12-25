@@ -15,6 +15,8 @@ import 'diet_preferences_page.dart';
 import 'avatar_page.dart';
 import 'avatar_view.dart';
 import 'device_body_history_page.dart';
+import 'account_panel.dart';
+import 'agent_memory_page.dart';
 import '../../ui/snapshot_data.dart';
 
 const activityNames = {
@@ -70,13 +72,12 @@ class ProfilePage extends StatelessWidget {
           readOnly: readOnly,
           refresh: () async => app.refresh(),
           children: [
-            title('个人中心', subtitle: 'PROFILE HUB · 让每一个目标更懂你'),
+            title('浏览', subtitle: '个人档案、偏好与健康类别'),
             Panel(
-              color: P.softGreen,
               child: Row(
                 children: [
-                  AvatarPicture(data: data.obj('avatar'), size: 58),
-                  const SizedBox(width: 16),
+                  AvatarPicture(data: data.obj('avatar'), size: 54),
+                  const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -84,8 +85,9 @@ class ProfilePage extends StatelessWidget {
                         Text(
                           p.s('display_name'),
                           style: const TextStyle(
-                            fontSize: 21,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.3,
                           ),
                         ),
                         note(
@@ -96,7 +98,7 @@ class ProfilePage extends StatelessWidget {
                   ),
                   IconButton(
                     tooltip: '管理头像',
-                    icon: const Icon(Icons.edit_outlined, color: P.green),
+                    icon: const Icon(Icons.edit_outlined, color: P.blue),
                     onPressed: () => Navigator.push(
                       context,
                       MaterialPageRoute(builder: (_) => const AvatarPage()),
@@ -147,11 +149,11 @@ class ProfilePage extends StatelessWidget {
                   ),
                   note(
                     p['activity_profile_source'] == 'user_reported'
-                        ? '自填活动画像 · 更新 ${p['activity_profile_updated_at']} · 版本 ${p['activity_profile_version']}；并非设备验证。'
+                        ? '自填活动画像 · 更新 ${_fmtTimestamp(p['activity_profile_updated_at'])} · 版本 ${p['activity_profile_version']}；并非设备验证。'
                         : '活动画像来源未核实；既有活动等级不代表职业或步数已确认。',
                   ),
                   note(
-                    '腰围 ${m['waist_cm'] ?? '未记录'} cm · 测量 ${m['measured_at'] ?? '未记录'}',
+                    '腰围 ${m['waist_cm'] ?? '未记录'} cm · 测量 ${_fmtTimestamp(m['measured_at'])}',
                   ),
                   if (data['measurement_time_status'] == 'unknown')
                     note(
@@ -232,19 +234,24 @@ class ProfilePage extends StatelessWidget {
                 '热量调整 ${data.obj('goal')['calorie_adjustment_override'] == null ? '采用阶段默认' : '${data.obj('goal')['calorie_adjustment_override']} kcal/日（手工）'}；点击当前阶段可修改详情。',
               ),
             Panel(
-              color: const Color(0xFF18392C),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    '你的代谢与每日目标',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  const Row(
+                    children: [
+                      Icon(Icons.bolt_rounded, size: 16, color: P.green),
+                      SizedBox(width: 5),
+                      Text(
+                        '你的代谢与每日目标',
+                        style: TextStyle(
+                          color: P.green,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 14),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
@@ -252,7 +259,7 @@ class ProfilePage extends StatelessWidget {
                         child: metric(
                           'BMR · kcal',
                           t['bmr_kcal'],
-                          color: P.green,
+                          color: P.ink,
                         ),
                       ),
                       Expanded(
@@ -263,46 +270,47 @@ class ProfilePage extends StatelessWidget {
                         ),
                       ),
                       Expanded(
-                        child: metric('饮水 · ml', t['water_ml'], color: P.cyan),
+                        child: metric('饮水 · ml', t['water_ml'], color: P.blue),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Divider(height: 0.5, color: P.line),
+                  ),
                   Text(
                     '每日摄入 ${targetText('kcal')} kcal',
                     style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
+                      color: P.ink,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 15,
                     ),
                   ),
                   note(
                     '碳水 ${targetText('carb_g')}g · 蛋白 ${targetText('protein_g')}g · 脂肪 ${targetText('fat_g')}g',
-                    color: Colors.white70,
                   ),
                   note(
                     t.isEmpty
                         ? '请在“代谢与营养目标”确认适用范围，并完善计算资料和阶段目标'
                         : '算法 ${t['algorithm_version'] ?? '服务端计算'} · 生效 ${t['effective_from']}',
-                    color: Colors.white60,
                   ),
                   if (data.obj('metabolism').s('target_eligibility') !=
                       'eligible')
                     note(
                       '自动目标暂停：${eligibilityLabels[data.obj('metabolism').s('target_eligibility')] ?? '适用范围未确认'}。手工记账和历史记录仍可使用。',
-                      color: Colors.white70,
+                      color: P.red,
                     ),
                   if (t.obj('locked_fields').isNotEmpty)
-                    note('含手工锁定目标，后续自动重算会保留锁定值。', color: Colors.white70),
+                    note('含手工锁定目标，后续自动重算会保留锁定值。'),
                   if (data.obj('metabolism').s('tdee_method') == 'trend' &&
                       data.obj('calibration').isEmpty)
                     note(
                       '原趋势校准数据已清除，自动目标暂停。请重新校准或在“趋势校准”中恢复活动系数估算。',
-                      color: Colors.white70,
+                      color: P.red,
                     ),
                   if (t.isNotEmpty) ...[
                     note(
-                      '创建 ${t['created_at'] ?? '未记录'} · 资料版本 ${t['profile_version'] ?? '未记录'}',
-                      color: Colors.white60,
+                      '创建 ${_fmtTimestamp(t['created_at'])} · 资料版本 ${t['profile_version'] ?? '未记录'}',
                     ),
                     note(
                       inputs['bmr_method'] == 'manual'
@@ -312,27 +320,22 @@ class ProfilePage extends StatelessWidget {
                                 : inputs['formula_sex'] == 'female'
                                 ? '女性'
                                 : '未记录'}',
-                      color: Colors.white60,
                     ),
                     note(
                       '活动系数 ${inputs['activity_factor'] ?? '未记录'}；以上为该目标的历史输入。',
-                      color: Colors.white60,
                     ),
                     if (inputs.containsKey('calorie_adjustment_kcal'))
                       note(
                         '目标体重输入 ${inputs['goal_target_weight_kg'] ?? '未设置'} kg · 计划日期 ${inputs['goal_target_date'] ?? '未设置'}\n'
                         '热量调整 ${inputs['calorie_adjustment_kcal']} kcal/日（${inputs['custom_calorie_adjustment'] == true ? '手工' : '阶段默认'}）。',
-                        color: Colors.white60,
                       ),
                     if (inputs.containsKey('occupation_activity'))
                       note(
                         '当时活动画像：${occupationActivityNames[inputs['occupation_activity']] ?? '职业活动未填写'} · 平均步数 ${inputs['average_steps_per_day'] ?? '未知'}（自填参考，未另外折算热量）。',
-                        color: Colors.white60,
                       ),
                     if (inputs['tdee_method'] == 'trend')
                       note(
                         'TDEE 使用 ${inputs['calibration_period_start']} 至 ${inputs['calibration_period_end']} 的观测校准，未与活动系数相乘。',
-                        color: Colors.white70,
                       ),
                   ],
                 ],
@@ -414,13 +417,26 @@ class ProfilePage extends StatelessWidget {
                 ],
               ),
             ),
+            const AccountPanel(),
             Panel(
               child: Column(
                 children: [
                   ListTile(
                     contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.psychology_outlined, color: P.green),
+                    title: const Text('Agent 长期记忆与评测指标'),
+                    subtitle: const Text('查看三层记忆档案与智能体评测指标'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const AgentMemoryPage()),
+                    ),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.watch_outlined, color: P.cyan),
                     title: const Text('运动设备与同步'),
+                    subtitle: Text(app.device.platformLabel),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.push(
                       context,
@@ -437,14 +453,6 @@ class ProfilePage extends StatelessWidget {
                       MaterialPageRoute(builder: (_) => const PrivacyPage()),
                     ),
                   ),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.wifi, color: P.green),
-                    title: const Text('本地电脑连接'),
-                    subtitle: Text(app.api.baseUrl),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => connectionSheet(context),
-                  ),
                 ],
               ),
             ),
@@ -453,6 +461,17 @@ class ProfilePage extends StatelessWidget {
       },
     );
   }
+}
+
+String _fmtTimestamp(dynamic raw) {
+  if (raw == null) return '未记录';
+  final text = raw.toString().trim();
+  if (text.isEmpty) return '未记录';
+  final parsed = DateTime.tryParse(text);
+  if (parsed == null) return text;
+  final local = parsed.toLocal();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
 }
 
 void validateActivityContext(Json profile) {
@@ -469,7 +488,7 @@ void validateActivityContext(Json profile) {
               steps != steps.roundToDouble() ||
               steps < 0 ||
               steps > 1000000)) {
-    throw ApiException('活动画像响应无效，请检查电脑服务版本或数据', code: 'INVALID_RESPONSE');
+    throw ApiException('活动画像响应无效，请检查云端服务版本或数据', code: 'INVALID_RESPONSE');
   }
 }
 
@@ -488,7 +507,7 @@ Json validateHeightReview(Json data) {
               !height.isFinite ||
               height < 100 ||
               height > 230)) {
-    throw ApiException('身高复核规则或原值无效，请检查电脑服务版本及资料', code: 'INVALID_RESPONSE');
+    throw ApiException('身高复核规则或原值无效，请检查云端服务版本及资料', code: 'INVALID_RESPONSE');
   }
   return rule;
 }
@@ -773,59 +792,6 @@ Future<void> trainingSheet(BuildContext context, Json data) async {
   );
 }
 
-Future<void> connectionSheet(BuildContext context) async {
-  final app = AppScope.of(context);
-  await editSheet(
-    context,
-    '连接本地电脑',
-    [
-      Field('url', '服务地址', value: app.api.baseUrl, required: true),
-      const Field('code', '一次性配对码（模拟器直连可留空）'),
-      const Field('token', '手动访问令牌（可留空）', obscure: true),
-    ],
-    (body) async {
-      final url = (body['url'] as String).replaceAll(RegExp(r'/+$'), '');
-      if (!safeServerUrl(url)) {
-        throw ApiException('地址须为 HTTPS 或本机 / 局域网 HTTP，不能带路径、账号或参数');
-      }
-      var token =
-          body['token'] as String? ??
-          (url == app.api.baseUrl ? app.api.token : '');
-      if (body['code'] != null) {
-        final pairing = ApiClient(baseUrl: url);
-        try {
-          final response = await pairing.post('/auth/pair', {
-            'code': body['code'],
-          });
-          token = response.s('access_token');
-          if (token.isEmpty) throw ApiException('配对响应缺少访问凭据');
-        } finally {
-          pairing.close();
-        }
-      }
-      await app.device.configure(url, token);
-      app.api.baseUrl = url;
-      app.api.token = token;
-      app.refresh();
-    },
-    introduction: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        note('模拟器：10.0.2.2:8787；真机：电脑局域网地址。先在电脑运行 server/run.py。'),
-        TextButton(
-          onPressed: () => runTask(context, () async {
-            await app.device.configure(app.api.baseUrl, '');
-            app.api.token = '';
-            app.refresh();
-            if (context.mounted) message(context, '本机凭据已清除');
-          }),
-          child: const Text('清除已保存的访问凭据'),
-        ),
-      ],
-    ),
-  );
-}
-
 class DevicesPage extends StatelessWidget {
   const DevicesPage({super.key});
   @override
@@ -858,7 +824,7 @@ class DevicesPage extends StatelessWidget {
                         children: [
                           note(
                             pending.hasError
-                                ? '本机身体同步页无法读取，请核对电脑进度后清除。'
+                                ? '本机身体同步页无法读取，请核对云端进度后清除。'
                                 : '存在未确认的身体同步页；继续同步会沿用原内容和请求键。',
                           ),
                           TextButton(
@@ -867,7 +833,7 @@ class DevicesPage extends StatelessWidget {
                               if (await confirm(
                                 context,
                                 '清除本机待处理同步页？',
-                                '该页可能已在电脑保存。清除仅影响本机；之后从电脑保存的进度重新读取，不删除健康历史。',
+                                '该页可能已在云端保存。清除仅影响本机；之后从云端保存的进度重新读取，不删除健康历史。',
                               )) {
                                 await app.device.write(
                                   'pending_body_sync',

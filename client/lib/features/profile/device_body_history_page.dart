@@ -38,7 +38,7 @@ class _DeviceBodyHistoryPageState extends State<DeviceBodyHistoryPage> {
         throw ApiException('设备连接标识无效', code: 'INVALID_RESPONSE');
       }
       if (more && server != origin) {
-        throw ApiException('电脑服务已变化，请重新读取', code: 'VERSION_CONFLICT');
+        throw ApiException('云端服务已变化，请重新读取', code: 'VERSION_CONFLICT');
       }
       final cursor = more ? nextCursor : null;
       final data = await api.get(
@@ -51,7 +51,7 @@ class _DeviceBodyHistoryPageState extends State<DeviceBodyHistoryPage> {
         rows.clear();
         nextCursor = version = server = null;
         total = 0;
-        throw ApiException('电脑服务或隐私清理状态已变化，请重新读取', code: 'VERSION_CONFLICT');
+        throw ApiException('云端服务或隐私清理状态已变化，请重新读取', code: 'VERSION_CONFLICT');
       }
       if (data['items'] is! List ||
           data['total'] is! int ||

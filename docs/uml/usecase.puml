@@ -1,28 +1,29 @@
 @startuml
-' NutriPulse 用例图（草稿，对应报告第 4、5 章）
+' NutriPulse 用例图（2026-12-24 定稿，对应报告第 4、5 章）
 left to right direction
 skinparam packageStyle rectangle
 
 actor "用户" as User
 actor "管理员" as Admin
-actor "Agent（系统内）" as Agent
+actor "多智能体系统\n(Perception/Planner/Critic)" as Agent
+actor "外部传感器 / 天气源" as Sensor
 
-rectangle "NutriPulse" {
-  usecase "管理身体档案与阶段目标" as UC1
-  usecase "记录饮食 / 饮水" as UC2
-  usecase "拍照识餐并复核" as UC3
-  usecase "记录训练 / 跟练官方计划" as UC4
-  usecase "生成餐单推荐" as UC5
-  usecase "AI 饮食顾问对话" as UC6
-  usecase "查看今日决策卡" as UC7
-  usecase "查看统计与导出 PDF" as UC8
-  usecase "管理隐私与清空数据" as UC9
-  usecase "生成配对码 / 备份" as UC10
+rectangle "NutriPulse v2.0（云端 + 双端）" {
+  usecase "管理身体档案与代谢目标" as UC1
+  usecase "记录饮食 / 饮水 / 拍照识餐" as UC2
+  usecase "1 秒主观状态打卡" as UC3
+  usecase "同步手机硬件计步 / Health Connect" as UC4
+  usecase "记录训练 / 跟练官方计划" as UC5
+  usecase "查看并采纳弹性调度决策卡 (R1-R5)" as UC6
+  usecase "AI 饮食顾问多轮对话" as UC7
+  usecase "查看统计图表与导出中文 PDF" as UC8
+  usecase "管理 Layer-3 长期记忆与隐私清空" as UC9
+  usecase "云端 Docker 部署与配对码管理" as UC10
 
-  usecase "感知：读账本、画像与训练" as S1
-  usecase "决策：规则 / Agent 选卡" as S2
-  usecase "执行：改计划（写库）" as S3
-  usecase "回读验证" as S4
+  usecase "多源感知：三层记忆 / 传感器 / 天气" as S1
+  usecase "策略决策：规则 R1-R5 / LLM 编排" as S2
+  usecase "确定性安全仲裁 (SafetyCritic ≤3轮)" as S3
+  usecase "执行改期/改计划并回读验证" as S4
 }
 
 User --> UC1
@@ -35,13 +36,17 @@ User --> UC7
 User --> UC8
 User --> UC9
 Admin --> UC10
+Sensor --> UC4
+Sensor --> S1
 
+UC6 ..> S1 : <<include>>
+UC6 ..> S2 : <<include>>
+UC6 ..> S3 : <<include>>
+UC6 ..> S4 : <<include>>
 UC7 ..> S1 : <<include>>
 UC7 ..> S2 : <<include>>
 UC7 ..> S3 : <<include>>
-UC7 ..> S4 : <<include>>
-UC5 ..> S2
-UC3 --> Agent
-UC6 --> Agent
+Agent --> S1
 Agent --> S2
+Agent --> S3
 @enduml

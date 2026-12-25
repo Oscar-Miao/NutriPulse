@@ -11,7 +11,7 @@ from app.infrastructure.db.database import connect, row_dict, transaction
 from app.infrastructure.devices.samples import related_days
 from app.shared.errors import ApiError, require
 from app.shared.measurement_time import measurement_time_key
-from app.shared.util import USER_ID, as_json, new_id, number, utc_now, valid_date
+from app.shared.util import current_user_id, as_json, new_id, number, utc_now, valid_date
 
 
 SAMPLE_UNITS = {"active_energy": "kcal", "steps": "count", "heart_rate": "bpm",
@@ -24,7 +24,7 @@ def connections() -> list[dict]:
             c.last_synced_at,(SELECT COUNT(*) FROM device_samples s WHERE s.connection_id=c.id)
             AS sample_count,(SELECT COUNT(*) FROM device_body_sample_versions h WHERE h.connection_id=c.id)
             AS body_version_count FROM device_connections c WHERE c.user_id=? ORDER BY c.rowid DESC""",
-            (USER_ID,))]
+            (current_user_id(),))]
         for row in rows:
             scopes = json.loads(row['scopes_json'])
             row['body_sync'] = [dict(state) for state in db.execute('''SELECT record_type,status,pages,last_page_at,
@@ -48,7 +48,7 @@ def connect_device(data: dict) -> dict:
         before = _profile_state(db)
         existing = db.execute("""SELECT id,status,scopes_json FROM device_connections WHERE user_id=? AND provider=?
             ORDER BY CASE status WHEN 'ACTIVE' THEN 0 WHEN 'REVOKED' THEN 1 ELSE 2 END,
-            rowid DESC LIMIT 1""", (USER_ID, provider)).fetchone()
+            rowid DESC LIMIT 1""", (current_user_id(), provider)).fetchone()
         if existing and existing["status"] == "ACTIVE":
             if scopes is not None and json.loads(existing['scopes_json']) != scopes:
                 previous = set(json.loads(existing['scopes_json']))
@@ -70,7 +70,7 @@ def connect_device(data: dict) -> dict:
             return {"id": existing["id"], "provider": provider, "status": "ACTIVE"}
         ident = new_id()
         db.execute("""INSERT INTO device_connections(id,user_id,provider,scopes_json,status)
-            VALUES (?,?,?,?,?)""", (ident, USER_ID, provider, as_json(scopes if scopes is not None else []), "ACTIVE"))
+            VALUES (?,?,?,?,?)""", (ident, current_user_id(), provider, as_json(scopes if scopes is not None else []), "ACTIVE"))
         if provider == 'health_connect':
             db.executemany("INSERT INTO device_body_sync_states(connection_id,record_type,status) VALUES (?,?,'NOT_STARTED')",
                            ((ident, kind) for kind in body_sync.TYPES))
@@ -102,7 +102,7 @@ def import_samples(connection_id: str, data: dict, idempotency_key: str | None =
         from app.application.profile.service import _profile_state
         before = _profile_state(db)
         connection = db.execute("SELECT * FROM device_connections WHERE id=? AND user_id=? AND status='ACTIVE'",
-                                (connection_id, USER_ID)).fetchone()
+                                (connection_id, current_user_id())).fetchone()
         if not connection:
             raise ApiError("NOT_FOUND", "设备连接不存在或已停用", 404)
         if page is not None:
@@ -111,7 +111,7 @@ def import_samples(connection_id: str, data: dict, idempotency_key: str | None =
                 return receipt
         require(not (stage_active or activate_dates) or connection["provider"] == "health_connect",
                 "仅 Health Connect 支持活动样本分批激活")
-        timezone_name = db.execute("SELECT timezone FROM users WHERE id=?", (USER_ID,)).fetchone()[0]
+        timezone_name = db.execute("SELECT timezone FROM users WHERE id=?", (current_user_id(),)).fetchone()[0]
         local_zone = ZoneInfo(timezone_name)
         for sample in samples:
             require(isinstance(sample, dict), "设备样本无效")
@@ -264,10 +264,10 @@ def import_samples(connection_id: str, data: dict, idempotency_key: str | None =
                 AND import_batch_id=? AND pending_activation!=0""",
                 (connection_id, active_day, batch_id))
             affected_days.add(active_day)
-        affected_days.update(related_days(db, USER_ID, connection["provider"], changed_external_ids))
+        affected_days.update(related_days(db, current_user_id(), connection["provider"], changed_external_ids))
         for affected_day in affected_days:
             db.execute("DELETE FROM daily_energy_snapshots WHERE user_id=? AND local_date=?",
-                       (USER_ID, affected_day))
+                       (current_user_id(), affected_day))
             refresh_day(db, affected_day)
         if page is None:
             db.execute("UPDATE device_connections SET sync_cursor=?,last_synced_at=? WHERE id=?",
@@ -284,14 +284,14 @@ def import_samples(connection_id: str, data: dict, idempotency_key: str | None =
             from app.application.profile.service import _refresh_target_if_ready
             _refresh_target_if_ready(db)
         if page is not None:
-            pending = db.execute("SELECT COUNT(*) FROM sync_conflicts WHERE user_id=? AND reason='TIME_OVERLAP' AND resolution IS NULL", (USER_ID,)).fetchone()[0]
+            pending = db.execute("SELECT COUNT(*) FROM sync_conflicts WHERE user_id=? AND reason='TIME_OVERLAP' AND resolution IS NULL", (current_user_id(),)).fetchone()[0]
             result = {'imported': imported, 'updated': updated, 'duplicates': duplicate, 'deleted': deleted,
                       'obsolete': obsolete, 'unseen': unseen, 'restored': restored, 'pending_conflicts': pending}
             body_sync.finish(db, connection_id, page, result)
             return result
     with connect() as db:
         pending = db.execute("""SELECT COUNT(*) FROM sync_conflicts WHERE user_id=?
-            AND reason='TIME_OVERLAP' AND resolution IS NULL""", (USER_ID,)).fetchone()[0]
+            AND reason='TIME_OVERLAP' AND resolution IS NULL""", (current_user_id(),)).fetchone()[0]
     return {"imported": imported, "updated": updated, "duplicates": duplicate,
             "pending_conflicts": int(pending)}
 
@@ -318,7 +318,7 @@ def _calibrate_body_measurements(db, connection_id: str) -> None:
         fat_version = db.execute('SELECT id FROM device_body_sample_versions WHERE sample_id=? ORDER BY revision DESC LIMIT 1',
                                  (fat['id'],)).fetchone()[0] if fat else None
         existing = db.execute('SELECT * FROM body_measurement_heads WHERE user_id=? AND device_sample_id=?',
-                              (USER_ID, weight['id'])).fetchone()
+                              (current_user_id(), weight['id'])).fetchone()
         sources = {'weight_kg': dict(weight), 'measured_at': dict(weight), 'body_fat_pct': dict(fat) if fat else None}
         if existing is None or (float(existing['weight_kg']) != float(weight['value']) or existing['body_fat_pct'] != fat_value
                 or existing['measured_at'] != weight['start_at'] or existing['weight_source_version_id'] != weight_version
@@ -327,7 +327,7 @@ def _calibrate_body_measurements(db, connection_id: str) -> None:
             db.execute('''INSERT INTO body_measurements(id,user_id,measured_at,weight_kg,body_fat_pct,
                 source_type,device_sample_id,created_at,source_revision,replaces_measurement_id,
                 weight_source_version_id,fat_source_version_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
-                (ident, USER_ID, weight['start_at'], float(weight['value']), fat_value, provider, weight['id'], utc_now(),
+                (ident, current_user_id(), weight['start_at'], float(weight['value']), fat_value, provider, weight['id'], utc_now(),
                  existing['source_revision'] + 1 if existing else 0, existing['id'] if existing else None,
                  weight_version, fat_version))
             provenance.record_measurement(db, ident, None, 'device', sources)
@@ -346,7 +346,7 @@ def disconnect(connection_id: str, delete_history: bool = False) -> dict:
         from app.application.profile.service import _profile_state
         before = _profile_state(db)
         connection = db.execute("SELECT id,status,provider FROM device_connections WHERE id=? AND user_id=?",
-                                (connection_id, USER_ID)).fetchone()
+                                (connection_id, current_user_id())).fetchone()
         if connection is None:
             raise ApiError("NOT_FOUND", "设备连接不存在", 404)
         if connection['provider'] == 'health_connect' and connection['status'] != 'REVOKED':
@@ -355,34 +355,34 @@ def disconnect(connection_id: str, delete_history: bool = False) -> dict:
             db.execute('DELETE FROM device_body_sync_seen WHERE connection_id=?', (connection_id,))
         source_ids = {row[0] for row in db.execute(
             "SELECT external_id FROM device_samples WHERE connection_id=?", (connection_id,))}
-        days = related_days(db, USER_ID, connection["provider"], source_ids)
+        days = related_days(db, current_user_id(), connection["provider"], source_ids)
         if delete_history:
-            targets_before = db.execute('SELECT COUNT(*) FROM nutrition_targets WHERE user_id=?', (USER_ID,)).fetchone()[0]
+            targets_before = db.execute('SELECT COUNT(*) FROM nutrition_targets WHERE user_id=?', (current_user_id(),)).fetchone()[0]
             sample_ids = "SELECT id FROM device_samples WHERE connection_id=?"
             measurement_ids = ("SELECT id FROM body_measurements WHERE user_id=? AND "
                                f"device_sample_id IN ({sample_ids})")
             removed_reports = db.execute("DELETE FROM diagnostic_reports WHERE user_id=?",
-                                         (USER_ID,)).rowcount
+                                         (current_user_id(),)).rowcount
             db.execute(f"DELETE FROM sync_conflicts WHERE user_id=? AND sample_id IN ({sample_ids})",
-                       (USER_ID, connection_id))
+                       (current_user_id(), connection_id))
             removed_targets = db.execute(
                 f"DELETE FROM nutrition_targets WHERE user_id=? AND measurement_id IN ({measurement_ids})",
-                (USER_ID, USER_ID, connection_id)).rowcount
+                (current_user_id(), current_user_id(), connection_id)).rowcount
             removed_measurements = db.execute(
                 f"DELETE FROM body_measurements WHERE id IN ({measurement_ids})",
-                (USER_ID, connection_id)).rowcount
+                (current_user_id(), connection_id)).rowcount
             removed_samples = db.execute("DELETE FROM device_samples WHERE connection_id=?",
                                          (connection_id,)).rowcount
-            removed_targets = targets_before - db.execute('SELECT COUNT(*) FROM nutrition_targets WHERE user_id=?', (USER_ID,)).fetchone()[0]
+            removed_targets = targets_before - db.execute('SELECT COUNT(*) FROM nutrition_targets WHERE user_id=?', (current_user_id(),)).fetchone()[0]
         db.execute("""UPDATE device_connections SET status='REVOKED',token_ref=NULL,
             sync_cursor=NULL,scopes_json='[]' WHERE id=?""", (connection_id,))
         if delete_history:
-            db.execute('DELETE FROM profile_field_events WHERE user_id=? AND connection_id=?', (USER_ID, connection_id))
+            db.execute('DELETE FROM profile_field_events WHERE user_id=? AND connection_id=?', (current_user_id(), connection_id))
         provenance.record_changes(db, None if delete_history else before, _profile_state(db),
             ('device.' + connection_id + '.' + key for key in provenance.CONNECTION_FIELDS), 'manual')
         for day in days:
             db.execute("DELETE FROM daily_energy_snapshots WHERE user_id=? AND local_date=?",
-                       (USER_ID, day))
+                       (current_user_id(), day))
             refresh_day(db, day)
     target_recalculated = False
     if removed_measurements:

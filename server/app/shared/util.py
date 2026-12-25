@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -10,7 +12,22 @@ from app.shared.errors import ApiError, require
 from app.shared.measurement_time import normalized_measurement_time
 
 
-USER_ID = "local-user"
+DEFAULT_USER_ID = "local-user"
+USER_ID = DEFAULT_USER_ID
+_current_user: ContextVar[str] = ContextVar("nutripulse_current_user", default=DEFAULT_USER_ID)
+
+
+def current_user_id() -> str:
+    return _current_user.get()
+
+
+@contextmanager
+def user_scope(user_id: str):
+    token = _current_user.set(user_id or DEFAULT_USER_ID)
+    try:
+        yield user_id or DEFAULT_USER_ID
+    finally:
+        _current_user.reset(token)
 
 
 def new_id() -> str:

@@ -118,7 +118,7 @@ class _AvatarPageState extends State<AvatarPage> {
       if (!await confirm(
         context,
         selected == null ? '移除当前头像？' : '保存这张头像？',
-        '头像只保存到当前电脑服务，不发送给联网 AI，保留至手动移除或清空档案。替换后不保留旧图片副本；已导出的文件和备份需单独管理。',
+        '头像只保存到当前云端服务，不发送给联网 AI，保留至手动移除或清空档案。替换后不保留旧图片副本；已导出的文件和备份需单独管理。',
         label: selected == null ? '移除头像' : '保存头像',
       )) {
         return;
@@ -152,7 +152,7 @@ class _AvatarPageState extends State<AvatarPage> {
         );
         await app.device.write('pending_avatar', null);
       } on PlatformException catch (failure) {
-        throw ApiException('电脑端操作已完成，本机缓存或请求清理失败；重试仍复用原请求', cause: failure);
+        throw ApiException('云端操作已完成，本机缓存或请求清理失败；重试仍复用原请求', cause: failure);
       } finally {
         app.refresh();
       }
@@ -178,7 +178,7 @@ class _AvatarPageState extends State<AvatarPage> {
     if (!await confirm(
       context,
       '清除本机头像请求？',
-      '电脑端可能已完成原操作。这里只清除本机待重试内容，请先核对当前头像，再决定是否发起新的操作。',
+      '云端可能已完成原操作。这里只清除本机待重试内容，请先核对当前头像，再决定是否发起新的操作。',
       label: '清除本机请求',
     )) {
       return;
@@ -218,7 +218,7 @@ class _AvatarPageState extends State<AvatarPage> {
             ),
             note('保存位置：${AppScope.of(context).api.baseUrl}'),
             if (current != null) ...[
-              const Text('电脑端当前头像'),
+              const Text('云端当前头像'),
               Center(child: AvatarPicture(data: current!, size: 120)),
               note(
                 '更新 ${current!['updated_at'] ?? '未设置'} · 版本 ${current!['version']}',
@@ -242,7 +242,7 @@ class _AvatarPageState extends State<AvatarPage> {
                 ),
             ],
             if (pending != null) ...[
-              note('原请求电脑：${pending!.serverUrl}；内容和请求键已锁定，重试不重新选图。'),
+              note('原请求服务：${pending!.serverUrl}；内容和请求键已锁定，重试不重新选图。'),
               action('使用原内容重试', busy ? null : save),
               action('清除本机待重试请求', busy ? null : discard),
               action(

@@ -79,12 +79,14 @@ def _registered_font() -> str:
         candidates = ([Path(configured)] if configured else []) + [
             Path("C:/Windows/Fonts/simhei.ttf"),
             Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttf"),
+            Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
             Path("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"),
         ]
         for path in candidates:
             if path.is_file():
                 try:
-                    font = TTFont(FONT_NAME, str(path))
+                    kwargs = {"subfontIndex": 0} if path.suffix.lower() == ".ttc" else {}
+                    font = TTFont(FONT_NAME, str(path), **kwargs)
                 except (TTFError, OSError, ValueError, StructError) as error:
                     last_error = error
                     log_failure("PDF font could not be loaded", error)

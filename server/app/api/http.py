@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import ipaddress
 import os
 import re
 import secrets
@@ -30,32 +29,54 @@ from app.infrastructure.agent import chat_memory
 from app.infrastructure.agent.sharing import POLICY_LOCK
 from app.application.recommendation import service as recommendation
 from app.application.recommendation import chat as food_chat
+from app.agent.memory import ALLOWED_CHECKIN_TAGS, MemoryManager
+from app.agent.trace import TraceRepository
+from app.api.admin_web import ADMIN_HTML
 from app.application.agent.decision_card import DecisionCardService
+from app.application.auth.service import AuthService
+from app.infrastructure.llm.cache import CacheRepository
 from app.infrastructure.db.database import connect, migrate, transaction
 from app.infrastructure.db.seed import seed
 from app.infrastructure.content.feed import refresh_feed, public_articles
-from app.infrastructure.auth.pairing import PairingManager
 from app.workers.scheduler import start_backup_worker, start_feed_worker, start_retention_worker
 from app.workers.outbox import start_outbox_worker
 from app.workers.agent_tasks import AgentTasks, get_task
 from app.infrastructure.agent.operation import ACTIVE
+from app.config import ServerConfig
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure, record_request, recent_requests
-from app.shared.util import new_id, today
+from app.shared.util import DEFAULT_USER_ID, current_user_id, new_id, today, user_scope
 
 
 MAX_BODY = 5 * 1024 * 1024
 # 应用服务（构造注入仓储/规则/餐食门面），路由只调对象方法。
-decision_cards = DecisionCardService()
+auth_service = AuthService()
+memory_manager = MemoryManager()
+trace_repository = TraceRepository()
+cache_repository = CacheRepository()
+decision_cards = DecisionCardService(memory_manager=memory_manager, trace_repository=trace_repository)
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "NutriPulse/0.1"
+    server_version = "NutriPulse/2.0"
 
     def log_message(self, format, *args):
         # The default format includes URL query strings, which can contain
         # health data. Keep the transport log limited to method and status.
         pass
+
+    def _config(self) -> ServerConfig:
+        cfg = getattr(self.server, "config", None)
+        return cfg if isinstance(cfg, ServerConfig) else ServerConfig.from_env()
+
+    def _send_cors_headers(self):
+        allow_origin = self._config().cors_allow_origin(self.headers.get("Origin"))
+        if allow_origin:
+            self.send_header("Access-Control-Allow-Origin", allow_origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key")
+            self.send_header("Access-Control-Expose-Headers", "X-Request-Id, Content-Disposition")
 
     def _send(self, status: int, data: dict | list, request_id: str):
         body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -64,6 +85,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Request-Id", request_id)
         self.send_header("Cache-Control", "no-store")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
@@ -75,6 +97,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Request-Id", request_id)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_cors_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_html(self, html: str, request_id: str):
+        body = html.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Request-Id", request_id)
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -92,19 +125,24 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError("VALIDATION_ERROR", "请求体必须是 JSON 对象")
         return obj
 
-    def _authorized(self, admin_only: bool = False):
-        # The environment token remains a server-side admin credential. Paired
-        # devices use short-lived per-process tokens instead.
+    def _authorized(self, admin_only: bool = False) -> str:
+        # 1. Check multi-user session token first (supports multiple isolated users & admin role).
         token = os.environ.get("NUTRIPULSE_API_TOKEN", "")
         authorization = self.headers.get("Authorization", "")
+        if authorization:
+            session = auth_service.resolve_session(authorization)
+            if session is not None:
+                if admin_only and session["role"] != "admin":
+                    raise ApiError("FORBIDDEN", "此操作仅限管理员执行", 403)
+                return session["user_id"]
+        # 2. Check server-side administrator bearer token (bound to DEFAULT_USER_ID).
         if not token:
-            return  # Unauthenticated access is allowed only on loopback.
+            if authorization:
+                raise ApiError("UNAUTHORIZED", "登录状态已失效，请重新登录", 401)
+            return DEFAULT_USER_ID
         if secrets.compare_digest(authorization, f"Bearer {token}"):
-            return
-        pairing = getattr(self.server, "pairing", None)
-        if not admin_only and pairing is not None and pairing.authorizes(authorization):
-            return
-        raise ApiError("UNAUTHORIZED", "访问凭据无效或已过期，请重新配对", 401)
+            return DEFAULT_USER_ID
+        raise ApiError("UNAUTHORIZED", "访问凭据无效或已过期，请重新登录", 401)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -121,6 +159,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._dispatch("DELETE")
 
+    def do_OPTIONS(self):
+        request_id = new_id()
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("X-Request-Id", request_id)
+        self.send_header("Access-Control-Max-Age", "600")
+        self._send_cors_headers()
+        self.end_headers()
+
     def _dispatch(self, method: str):
         request_id = new_id()
         started = time.perf_counter()
@@ -132,22 +178,33 @@ class Handler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             path = parsed.path
             query = {k: v[-1] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
-            if path not in ("/health", "/api/v1/health") and not (
-                    method == "POST" and path == "/api/v1/auth/pair"):
-                self._authorized(admin_only=path == "/api/v1/auth/pair-code")
+            if method == "GET" and path in ("/admin", "/admin/"):
+                self._send_html(ADMIN_HTML, request_id)
+                status = 200
+                return
+            public_post = method == "POST" and path in (
+                "/api/v1/auth/register",
+                "/api/v1/auth/login",
+            )
+            active_user_id = DEFAULT_USER_ID
+            if path not in ("/health", "/api/v1/health") and not public_post:
+                active_user_id = self._authorized(
+                    admin_only=path.startswith("/api/v1/admin/")
+                )
             body = self._body() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
-            stream = re.fullmatch(r'/api/v1/agent/tasks/([0-9a-f]{32})/events', path)
-            if method == 'GET' and stream:
-                get_task(stream[1])
-                status = 200
-                self._stream_agent(stream[1], request_id)
-                return
-            if method == "POST" and path == "/api/v1/reports":
-                pdf = analytics_report.build_report(body)
-                self._send_pdf(pdf, request_id, body.get("period", "week"), body.get("end") or today())
-                status = 200
-                return
-            data, status = self._route(method, path, query, body, request_id)
+            with user_scope(active_user_id):
+                stream = re.fullmatch(r'/api/v1/agent/tasks/([0-9a-f]{32})/events', path)
+                if method == 'GET' and stream:
+                    get_task(stream[1])
+                    status = 200
+                    self._stream_agent(stream[1], request_id)
+                    return
+                if method == "POST" and path == "/api/v1/reports":
+                    pdf = analytics_report.build_report(body)
+                    self._send_pdf(pdf, request_id, body.get("period", "week"), body.get("end") or today())
+                    status = 200
+                    return
+                data, status = self._route(method, path, query, body, request_id)
             self._send(status, {"data": data, "request_id": request_id}, request_id)
         except ApiError as exc:
             status = exc.status
@@ -176,6 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Request-Id', request_id)
         self.send_header('X-Accel-Buffering', 'no')
         self.send_header('Connection', 'close')
+        self._send_cors_headers()
         self.end_headers()
         self.close_connection = True
         self.connection.settimeout(10)
@@ -212,22 +270,32 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path in ("/health", "/api/v1/health"):
             with connect() as db:
                 db.execute("SELECT 1").fetchone()
-            return {"status": "ok", "database": "ok"}, 200
+            cfg = self._config()
+            return {"status": "ok", "database": "ok", "mode": cfg.mode, "version": "2.0.0"}, 200
         if not path.startswith("/api/v1/"):
             raise ApiError("NOT_FOUND", "接口不存在", 404)
         path = path[len("/api/v1"):]
-        if method == "POST" and path == "/auth/pair":
-            if not ipaddress.ip_address(self.client_address[0]).is_private:
-                raise ApiError("PAIRING_FORBIDDEN", "仅允许私有网络设备配对", 403)
-            pairing = getattr(self.server, "pairing", None)
-            if pairing is None:
-                raise ApiError("PAIRING_UNAVAILABLE", "此服务未启用配对", 503)
-            return pairing.redeem(body.get("code")), 201
-        if method == "POST" and path == "/auth/pair-code":
-            pairing = getattr(self.server, "pairing", None)
-            if pairing is None:
-                raise ApiError("PAIRING_UNAVAILABLE", "此服务未启用配对", 503)
-            return pairing.issue_code(), 201
+        if method == "POST" and path == "/auth/register":
+            return auth_service.register(body), 201
+        if method == "POST" and path == "/auth/login":
+            return auth_service.login(body), 200
+        if method == "POST" and path == "/auth/logout":
+            return auth_service.logout(self.headers.get("Authorization", "")), 200
+        if method == "GET" and path == "/auth/me":
+            return auth_service.me(), 200
+        if method == "GET" and path == "/admin/overview":
+            return auth_service.admin_overview(), 200
+        if method == "GET" and path == "/admin/users":
+            return auth_service.admin_list_users(query.get("status")), 200
+        match = re.fullmatch(r"/admin/users/([A-Za-z0-9_-]{1,64})/approve", path)
+        if match and method == "POST":
+            return auth_service.admin_approve(match[1], body), 200
+        match = re.fullmatch(r"/admin/users/([A-Za-z0-9_-]{1,64})/reject", path)
+        if match and method == "POST":
+            return auth_service.admin_reject(match[1]), 200
+        match = re.fullmatch(r"/admin/users/([A-Za-z0-9_-]{1,64})", path)
+        if match and method == "PATCH":
+            return auth_service.admin_update_user(match[1], body), 200
         if method == "GET" and path == "/diagnostics/logs":
             try:
                 limit = int(query.get("limit", "100"))
@@ -300,9 +368,8 @@ class Handler(BaseHTTPRequestHandler):
             result = privacy.delete_data(body.get("category"), body.get("confirmation_phrase"),
                                          before_delete=self.server.agent_tasks.cancel_all)
             if body.get("category") == "all":
-                pairing = getattr(self.server, "pairing", None)
-                if pairing is not None:
-                    pairing.revoke_all()
+                with transaction() as db:
+                    db.execute("DELETE FROM user_sessions WHERE user_id = ?", (current_user_id(),))
             return result, 200
         if method == "GET" and path == "/foods":
             return nutrition.list_foods(query.get("q", "")), 200
@@ -408,13 +475,51 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/recommendations/meals":
             return recommendation.recommend(body), 201
         if method == "GET" and path == "/decision-cards/today":
-            return decision_cards.today_card(query.get("trigger", "page_open"), query.get("date")), 200
+            polish = query.get("polish", "false").lower() == "true"
+            return decision_cards.today_card(query.get("trigger", "page_open"), query.get("date"), polish=polish), 200
         match = re.fullmatch(r"/decision-cards/([0-9a-f]{32})/accept", path)
         if match and method == "POST":
             return decision_cards.accept(match[1], body), 200
         match = re.fullmatch(r"/decision-cards/([0-9a-f]{32})/dismiss", path)
         if match and method == "POST":
             return decision_cards.dismiss(match[1]), 200
+        if method == "GET" and path == "/checkins/today":
+            day = query.get("date")
+            return {"checkin": memory_manager.get_checkin(day), "allowed_tags": list(ALLOWED_CHECKIN_TAGS)}, 200
+        if method == "POST" and path == "/checkins/today":
+            checkin = memory_manager.submit_checkin(body, body.get("local_date"))
+            card = decision_cards.today_card(
+                "checkin_saved",
+                checkin["local_date"],
+                refresh_pending=True,
+            )
+            return {"checkin": checkin, "card": card}, 201
+        if method == "GET" and path == "/memories":
+            limit = int(query.get("limit", "20")) if str(query.get("limit", "20")).isdigit() else 20
+            return [m.to_view() for m in memory_manager.episodic.list_recent(limit)], 200
+        match = re.fullmatch(r"/memories/([0-9a-f]{32})", path)
+        if match and method == "DELETE":
+            return memory_manager.episodic.delete(match[1]), 200
+        if method == "GET" and path == "/agent/traces":
+            limit = int(query.get("limit", "20")) if str(query.get("limit", "20")).isdigit() else 20
+            return trace_repository.list_recent(limit), 200
+        if method == "GET" and path == "/agent/metrics":
+            with connect() as db:
+                card_rows = db.execute(
+                    "SELECT status, COUNT(*) AS n FROM decision_cards WHERE user_id=? GROUP BY status",
+                    (current_user_id(),),
+                ).fetchall()
+            cards_by_status = {r["status"]: int(r["n"]) for r in card_rows}
+            decided = cards_by_status.get("ACCEPTED", 0) + cards_by_status.get("DISMISSED", 0)
+            return {
+                "cache": cache_repository.stats(),
+                "traces": trace_repository.metrics(),
+                "memories_count": memory_manager.episodic.count(),
+                "decision_cards": {
+                    "by_status": cards_by_status,
+                    "acceptance_rate": round(cards_by_status.get("ACCEPTED", 0) / decided, 4) if decided else 0.0,
+                },
+            }, 200
         match = re.fullmatch(r'/recommendations/([0-9a-f]{32})', path)
         if match and method == 'GET':
             return recommendation.get_recommendations(match[1]), 200
@@ -486,8 +591,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class NutriPulseServer(ThreadingHTTPServer):
-    def __init__(self, address, handler=Handler):
+    def __init__(self, address, handler=Handler, config: ServerConfig | None = None):
         super().__init__(address, handler)
+        self.config = config or ServerConfig.from_env()
         self.agent_tasks = AgentTasks()
         self.agent_tasks.recover()
         data_policy.cleanup_expired()
@@ -500,33 +606,18 @@ class NutriPulseServer(ThreadingHTTPServer):
 
 
 def serve():
-    host = os.environ.get("NUTRIPULSE_HOST", "127.0.0.1")
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            raise RuntimeError("LAN mode requires an explicit private interface address")
-        trusted = (address.version == 4 and any(address in ipaddress.ip_network(network) for network in
-                   ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))) or (
-                   address.version == 6 and address in ipaddress.ip_network("fc00::/7"))
-        if not trusted:
-            raise RuntimeError("LAN mode requires an explicit private interface address")
-    if host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("NUTRIPULSE_API_TOKEN"):
-        raise RuntimeError("LAN mode requires NUTRIPULSE_API_TOKEN")
-    if host not in ("127.0.0.1", "localhost", "::1") and len(os.environ["NUTRIPULSE_API_TOKEN"]) < 24:
-        raise RuntimeError("LAN mode requires a random administrator token of at least 24 characters")
+    config = ServerConfig.from_env()
+    config.validate()
     migrate()
     seed()
-    port = int(os.environ.get("NUTRIPULSE_PORT", "8787"))
-    server = NutriPulseServer((host, port))
-    server.pairing = PairingManager()
-    pair_code = server.pairing.issue_code()
+    server = NutriPulseServer((config.host, config.port), config=config)
     start_feed_worker()
     start_backup_worker()
     retention_stop = start_retention_worker()
     outbox_stop, outbox_thread = start_outbox_worker()
-    print(f"NutriPulse listening on http://{host}:{port}", flush=True)
-    print(f"One-time pairing code (10 minutes): {pair_code['code']}", flush=True)
+    print(f"NutriPulse listening on http://{config.host}:{config.port} (mode={config.mode})", flush=True)
+    if config.public_url:
+        print(f"Public HTTPS endpoint: {config.public_url}", flush=True)
     try:
         server.serve_forever()
     finally:

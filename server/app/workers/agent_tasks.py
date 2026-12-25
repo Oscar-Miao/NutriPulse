@@ -14,12 +14,12 @@ from app.infrastructure.agent.sharing import POLICY_LOCK, policy_row
 from app.infrastructure.db.database import connect, transaction
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure
-from app.shared.util import USER_ID, as_json, new_id, utc_now
+from app.shared.util import current_user_id, user_scope, as_json, new_id, utc_now
 
 
 def get_task(task_id: str) -> dict:
     with POLICY_LOCK, connect() as db:
-        row = db.execute('SELECT * FROM agent_tasks WHERE id=? AND user_id=?', (task_id, USER_ID)).fetchone()
+        row = db.execute('SELECT * FROM agent_tasks WHERE id=? AND user_id=?', (task_id, current_user_id())).fetchone()
         if row is None:
             raise ApiError('NOT_FOUND', 'Agent 任务不存在', 404)
         if row['kind'] == 'food_chat':
@@ -51,7 +51,7 @@ class AgentTasks:
                 WHERE status='PROCESSING' AND id IN (SELECT resource_id FROM agent_tasks
                 WHERE status IN ('QUEUED','PROCESSING') AND kind='food_vision')""")
             db.execute("""UPDATE agent_tasks SET status='FAILED',error_code='SERVER_RESTARTED',
-                error_message='电脑服务已重启，请重试',finished_at=? WHERE status IN ('QUEUED','PROCESSING')""",
+                error_message='云端服务已重启，请重试',finished_at=? WHERE status IN ('QUEUED','PROCESSING')""",
                        (utc_now(),))
 
     def start(self, data: dict, key: str | None) -> dict:
@@ -74,7 +74,7 @@ class AgentTasks:
             with transaction() as db:
                 policy = policy_row(db)
                 old = db.execute('SELECT * FROM agent_tasks WHERE user_id=? AND idempotency_key=?',
-                                 (USER_ID, key)).fetchone()
+                                 (current_user_id(), key)).fetchone()
                 if old:
                     require(old['input_hash'] == digest, '同一请求键不能用于不同内容', 'VERSION_CONFLICT')
                     return get_task(old['id'])
@@ -83,22 +83,27 @@ class AgentTasks:
                 if kind == 'food_chat':
                     require(get_chat(scope)['session']['status'] == 'ACTIVE', '对话已结束')
                 running = db.execute("""SELECT id,input_hash FROM agent_tasks WHERE user_id=? AND kind=?
-                    AND scope_key=? AND status IN ('QUEUED','PROCESSING')""", (USER_ID, kind, scope)).fetchone()
+                    AND scope_key=? AND status IN ('QUEUED','PROCESSING')""", (current_user_id(), kind, scope)).fetchone()
                 if running:
                     require(running['input_hash'] == digest, '上一条请求仍在处理中，请先取消或等待', 'VERSION_CONFLICT')
                     return get_task(running['id'])
                 ident = new_id()
                 db.execute("""INSERT INTO agent_tasks(id,user_id,kind,scope_key,idempotency_key,input_hash,status,created_at,policy_version)
-                    VALUES (?,?,?,?,?,?,'QUEUED',?,?)""", (ident, USER_ID, kind, scope, key, digest, utc_now(), policy['version']))
+                    VALUES (?,?,?,?,?,?,'QUEUED',?,?)""", (ident, current_user_id(), kind, scope, key, digest, utc_now(), policy['version']))
             operation = AgentOperation(ident)
             timer = Timer(60, self.stop, args=(ident, 'TIMED_OUT'))
             timer.daemon = True
             self.operations[ident] = (operation, timer)
             timer.start()
-            self.pool.submit(self._run, operation, kind, scope, payload)
+            task_user_id = current_user_id()
+            self.pool.submit(self._run, task_user_id, operation, kind, scope, payload)
         return get_task(ident)
 
-    def _run(self, operation: AgentOperation, kind: str, scope: str, payload: dict) -> None:
+    def _run(self, task_user_id: str, operation: AgentOperation, kind: str, scope: str, payload: dict) -> None:
+        with user_scope(task_user_id):
+            self._run_scoped(operation, kind, scope, payload)
+
+    def _run_scoped(self, operation: AgentOperation, kind: str, scope: str, payload: dict) -> None:
         try:
             with operation.lock, transaction() as db:
                 operation.check()

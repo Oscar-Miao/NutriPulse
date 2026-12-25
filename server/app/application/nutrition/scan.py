@@ -18,7 +18,7 @@ from app.infrastructure.db.database import connect, row_dict, transaction
 from app.infrastructure.files.image_upload import clean_upload_image
 from app.shared.errors import ApiError, require
 from app.shared.observability import log_failure
-from app.shared.util import USER_ID, as_json, new_id, number, today, utc_now, valid_date
+from app.shared.util import current_user_id, as_json, new_id, number, today, utc_now, valid_date
 
 
 def _scan_response(row) -> dict:
@@ -56,7 +56,7 @@ def create_scan(data: dict, idempotency_key: str | None = None, *, operation: Ag
         if operation:
             operation.check_active(db)
         old = db.execute("SELECT * FROM food_scan_jobs WHERE user_id=? AND idempotency_key=?",
-                         (USER_ID, idempotency_key)).fetchone() if idempotency_key else None
+                         (current_user_id(), idempotency_key)).fetchone() if idempotency_key else None
         if old:
             if old["input_hash"] != input_hash:
                 raise ApiError("VERSION_CONFLICT", "同一识餐重试键不能用于不同照片", 409)
@@ -78,7 +78,7 @@ def create_scan(data: dict, idempotency_key: str | None = None, *, operation: Ag
         else:
             db.execute("""INSERT INTO food_scan_jobs(id,user_id,status,idempotency_key,input_hash,
                 attempt_id,processing_started_at) VALUES (?,?,'PROCESSING',?,?,?,?)""",
-                (ident, USER_ID, idempotency_key, input_hash, attempt_id, utc_now()))
+                (ident, current_user_id(), idempotency_key, input_hash, attempt_id, utc_now()))
         if operation:
             operation.attach_scan(db, ident, attempt_id)
     started = time.monotonic()
@@ -131,7 +131,7 @@ def create_scan(data: dict, idempotency_key: str | None = None, *, operation: Ag
             (status, as_json(result) if result else None, error_code, "remote-v1", ident, attempt_id)).rowcount
         db.execute("""INSERT INTO agent_runs(id,user_id,agent_type,provider,model,prompt_version,input_hash,
             output_json,status,latency_ms,error_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-            (new_id(), USER_ID, "food_vision", "configured_gateway", "remote", "food_vision.v1",
+            (new_id(), current_user_id(), "food_vision", "configured_gateway", "remote", "food_vision.v1",
              hashlib.sha256(clean_image).hexdigest(), as_json(result) if result else None,
              status if updated else "SUPERSEDED", int((time.monotonic() - started) * 1000), error_code))
         if operation and (not updated or status != 'FAILED'):
@@ -148,7 +148,7 @@ def create_scan(data: dict, idempotency_key: str | None = None, *, operation: Ag
 
 def get_scan(scan_id: str) -> dict:
     with connect() as db:
-        row = row_dict(db.execute("SELECT * FROM food_scan_jobs WHERE id=? AND user_id=?", (scan_id, USER_ID)).fetchone())
+        row = row_dict(db.execute("SELECT * FROM food_scan_jobs WHERE id=? AND user_id=?", (scan_id, current_user_id())).fetchone())
     if not row:
         raise ApiError("NOT_FOUND", "识餐任务不存在", 404)
     row["result"] = json.loads(row.pop("result_json")) if row.get("result_json") else None

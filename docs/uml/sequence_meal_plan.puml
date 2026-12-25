@@ -1,54 +1,49 @@
 @startuml
-' AI 饮食顾问：多智能体编排闭环（目标设计，对应 §2.3 / 报告 16.5）
+' AI 饮食顾问：三角色多智能体编排与确定性安全仲裁闭环（已落地实现：app/agent/orchestrator.py）
 autonumber
 actor "用户" as User
 participant "Flutter App" as App
 participant "HTTP API" as API
 participant "AgentOrchestrator" as Orch
-participant "ProfileAgent" as PA
-participant "NutritionistAgent" as NA
-participant "CriticAgent" as CA
-participant "ModelProvider\n(Ollama / 缓存)" as LLM
-participant "ToolRegistry" as Tools
+participant "PerceptionAgent" as PA
+participant "PlannerAgent" as NA
+participant "SafetyCriticAgent" as CA
+participant "CachedModelProvider\n(OpenAI 兼容 + SQLite 缓存)" as LLM
 database "SQLite" as DB
 
 User -> App : 输入“晚上练完，预算 600 千卡，不吃香菜”
-App -> API : POST /agent/chats/{id}/messages
-API -> Orch : run(task)
-Orch -> PA : 解析意图
-PA -> LLM : 结构化抽取（JSON Schema）
-LLM --> PA : {goal, budget, dislikes}
-PA --> Orch : ProfilePatch
+App -> API : POST /api/v1/agent/chats/{id}/messages
+API -> Orch : run_meal_chat(...)
+Orch -> PA : execute(user_content, AgentContext)
+PA --> Orch : PerceptionOutput {meal_type, budget_kcal=600, dislikes=["香菜"]}
+opt 提取到新忌口
+  Orch -> DB : INSERT agent_memories(category='preference')
+end
 
-Orch -> NA : 生成候选餐单
-NA -> Tools : LedgerTool / RecipeTool
-Tools -> DB : 读账本、候选菜谱池
-DB --> Tools : 剩余预算 + 安全候选
-Tools --> NA : 上下文
-NA -> LLM : 生成方案（只能引用 recipe_id）
-LLM --> NA : {meals:[{recipe_id, grams}], reason}
-NA --> Orch : proposal
-
-loop 最多 3 轮仲裁
-  Orch -> CA : 校验 proposal
-  CA -> Tools : ValidatorTool（热量 / 过敏原 / 宏量 / 重复度）
-  Tools --> CA : violations
-  alt 不通过
-    CA --> Orch : {pass:false, violations, fix_hint}
-    Orch -> NA : 带 fix_hint 重新生成
-  else 通过
-    CA --> Orch : {pass:true}
+loop 最多 3 轮安全仲裁 (MAX_ROUNDS = 3)
+  Orch -> NA : execute(messages, context + fix_hint)
+  NA -> LLM : invoke("food_chat", payload)
+  alt SQLite 缓存命中
+    LLM --> NA : 毫秒级返回缓存结构化 JSON
+  else 缓存未命中
+    LLM -> LLM : 请求 OpenAI 兼容 /v1/chat/completions 并写入缓存
+    LLM --> NA : {reply, proposal}
+  end
+  NA --> Orch : candidate
+  Orch -> CA : execute(proposal, safe_recipes, perception, remaining_kcal)
+  alt 校验通过（无过敏原/忌口/超预算/重复冲突）
+    CA --> Orch : CriticVerdict(passed=True)
+  else 触发安全拦截
+    CA --> Orch : CriticVerdict(passed=False, violations, fix_hint)
+    note right: 携带 fix_hint 强制 PlannerAgent 下一轮修正
   end
 end
 
-alt 3 轮仍未通过 / LLM 超时
-  Orch -> Orch : 降级到规则排序，标记 degraded_reason
-else 通过
-  Orch -> Tools : PlanTool 写入计划餐
-  Tools -> DB : INSERT meals(status=PLANNED)
-  Orch -> Orch : 回读 day_summary 验证预算/过敏原
+alt 3 轮仍未通过（或允许降级时模型不可用）
+  Orch -> Orch : _fallback_meal_reply() 降级至确定性规则筛选
 end
+Orch -> DB : INSERT agent_traces(steps, rounds, degraded_reason, latency_ms)
 Orch --> API : {reply, proposal, trace}
-API --> App : 201
-App -> User : 展示待确认方案卡片
+API --> App : 200
+App -> User : 展示待确认方案卡片与执行轨迹
 @enduml

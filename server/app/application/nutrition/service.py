@@ -6,7 +6,7 @@ import json
 from app.infrastructure.db.database import connect, row_dict, transaction
 from app.shared.errors import ApiError, require
 from app.shared.resource_version import expected_version, resource_version
-from app.shared.util import USER_ID, as_json, new_id, number, today, utc_now, valid_date
+from app.shared.util import current_user_id, as_json, new_id, number, today, utc_now, valid_date
 
 
 MEAL_TYPES = {"breakfast", "lunch", "dinner", "snack"}
@@ -38,7 +38,7 @@ def frequent_foods(limit: int = 10) -> list[dict]:
         ) SELECT food_id,display_name,amount,unit,grams,kcal,carb_g,protein_g,fat_g,
                  fiber_g,nutrient_known_mask,local_date,use_count FROM ranked WHERE rn=1
           ORDER BY use_count DESC,local_date DESC,display_name LIMIT ?""",
-          (USER_ID, limit)).fetchall()
+          (current_user_id(), limit)).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -87,7 +87,7 @@ def _insert_meal(db, meal_id: str, day: str, meal_type: str, status: str,
     stamp = utc_now()
     db.execute("""INSERT INTO meals(id,user_id,local_date,meal_type,status,planned_at,consumed_at,
         source_type,source_ref_id,idempotency_key,note) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-        (meal_id, USER_ID, day, meal_type, status, stamp if status == "PLANNED" else None,
+        (meal_id, current_user_id(), day, meal_type, status, stamp if status == "PLANNED" else None,
          stamp if status == "CONSUMED" else None, source_type, source_ref_id, idempotency_key, note))
     for item in items:
         db.execute("""INSERT INTO meal_items(id,meal_id,food_id,display_name,amount,unit,grams,kcal,
@@ -124,7 +124,7 @@ def get_meal(meal_id: str) -> dict:
     with connect() as db:
         db.execute('BEGIN')
         meal = row_dict(db.execute("SELECT * FROM meals WHERE id=? AND user_id=? AND deleted_at IS NULL",
-                                   (meal_id, USER_ID)).fetchone())
+                                   (meal_id, current_user_id())).fetchone())
         if not meal:
             raise ApiError("NOT_FOUND", "餐食不存在", 404)
         meal["items"] = [dict(r) for r in db.execute("SELECT * FROM meal_items WHERE meal_id=? ORDER BY rowid", (meal_id,))]
@@ -137,7 +137,7 @@ def list_meals(day: str) -> list[dict]:
     with connect() as db:
         db.execute('BEGIN')
         meals = [dict(row) for row in db.execute("""SELECT * FROM meals WHERE user_id=? AND local_date=?
-            AND deleted_at IS NULL AND status!='ARCHIVED' ORDER BY created_at DESC""", (USER_ID, day))]
+            AND deleted_at IS NULL AND status!='ARCHIVED' ORDER BY created_at DESC""", (current_user_id(), day))]
         for meal in meals:
             meal['items'] = [dict(row) for row in db.execute('SELECT * FROM meal_items WHERE meal_id=? ORDER BY rowid',
                                                           (meal['id'],))]
@@ -154,7 +154,7 @@ def _meal_digest(db, meal_id: str) -> str:
 def _audit_meal(db, meal_id: str, action: str, before_hash: str, request_id: str | None) -> None:
     db.execute('''INSERT INTO audit_logs(id,user_id,action,entity_type,entity_id,before_hash,after_hash,request_id,created_at)
         VALUES (?,?,?,'meal',?,?,?,?,?)''',
-        (new_id(), USER_ID, action, meal_id, before_hash, _meal_digest(db, meal_id), request_id, utc_now()))
+        (new_id(), current_user_id(), action, meal_id, before_hash, _meal_digest(db, meal_id), request_id, utc_now()))
 
 
 def update_meal(meal_id: str, data: dict, *, request_id: str | None = None) -> dict:
@@ -171,7 +171,7 @@ def update_meal(meal_id: str, data: dict, *, request_id: str | None = None) -> d
                "DRAFT": {"DRAFT", "PLANNED", "CONSUMED", "ARCHIVED"}}
     items = _validated_items(data["items"]) if "items" in data else None
     with transaction() as db:
-        original = db.execute('SELECT * FROM meals WHERE id=? AND user_id=?', (meal_id, USER_ID)).fetchone()
+        original = db.execute('SELECT * FROM meals WHERE id=? AND user_id=?', (meal_id, current_user_id())).fetchone()
         if original is None:
             raise ApiError('NOT_FOUND', '餐食不存在', 404)
         if resource_version(db, original['revision']) != version:
@@ -204,7 +204,7 @@ def delete_meal(meal_id: str, data: dict, *, request_id: str | None = None) -> d
     version = expected_version(data)
     with transaction() as db:
         original = db.execute("SELECT local_date,status,deleted_at,revision FROM meals WHERE id=? AND user_id=?",
-                              (meal_id, USER_ID)).fetchone()
+                              (meal_id, current_user_id())).fetchone()
         if original is None:
             raise ApiError("NOT_FOUND", "餐食不存在", 404)
         if original["deleted_at"] is not None:
@@ -225,7 +225,7 @@ def restore_meal(meal_id: str, data: dict, *, request_id: str | None = None) -> 
     version = expected_version(data)
     with transaction() as db:
         row = db.execute("SELECT * FROM meals WHERE id=? AND user_id=? AND deleted_at IS NOT NULL",
-                         (meal_id, USER_ID)).fetchone()
+                         (meal_id, current_user_id())).fetchone()
         if not row:
             raise ApiError("NOT_FOUND", "没有可撤销的删除记录", 404)
         if resource_version(db, row['revision']) != version:
@@ -256,7 +256,7 @@ def add_water(data: dict, idempotency_key: str | None = None) -> dict:
                 return dict(old)
         ident = new_id()
         db.execute("""INSERT INTO water_logs(id,user_id,occurred_at,local_date,amount_ml,idempotency_key)
-            VALUES (?,?,?,?,?,?)""", (ident, USER_ID, utc_now(), day, amount, idempotency_key))
+            VALUES (?,?,?,?,?,?)""", (ident, current_user_id(), utc_now(), day, amount, idempotency_key))
         db.execute('INSERT INTO outbox_events(id,event_type,aggregate_id,payload_json) VALUES (?,?,?,?)',
                    (new_id(), 'WaterLogged', ident, as_json({'local_date': day})))
     return {"id": ident, "local_date": day, "amount_ml": amount}
@@ -277,12 +277,12 @@ def set_water_total(day: str, data: dict) -> dict:
         while difference > 0:
             portion = min(5000, difference)
             db.execute("""INSERT INTO water_logs(id,user_id,occurred_at,local_date,amount_ml,source_type)
-                VALUES (?,?,?,?,?,'adjustment')""", (new_id(), USER_ID, utc_now(), day, portion))
+                VALUES (?,?,?,?,?,'adjustment')""", (new_id(), current_user_id(), utc_now(), day, portion))
             difference -= portion
         if difference < 0:
             remove = -difference
             rows = db.execute("SELECT id,amount_ml FROM water_logs WHERE user_id=? AND local_date=? ORDER BY rowid DESC",
-                              (USER_ID, day)).fetchall()
+                              (current_user_id(), day)).fetchall()
             for row in rows:
                 if remove == 0:
                     break
@@ -303,7 +303,7 @@ def _water_day(db, day: str) -> dict:
     row = db.execute('''SELECT
         COALESCE((SELECT SUM(amount_ml) FROM water_logs WHERE user_id=? AND local_date=?),0) AS total_ml,
         COALESCE((SELECT revision FROM water_day_versions WHERE user_id=? AND local_date=?),0) AS revision''',
-                     (USER_ID, day, USER_ID, day)).fetchone()
+                     (current_user_id(), day, current_user_id(), day)).fetchone()
     return {'local_date': day, 'total_ml': int(row['total_ml']), 'version': resource_version(db, row['revision'])}
 
 

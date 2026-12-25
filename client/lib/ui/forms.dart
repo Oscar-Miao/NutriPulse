@@ -353,7 +353,7 @@ class PendingBanner extends StatelessWidget {
                       if (await confirm(
                         context,
                         '放弃本机待处理请求？',
-                        '${const JsonEncoder.withIndent('  ').convert(write.payload)}\n\n请求可能已在电脑服务保存。放弃只删除本机待重试内容，先检查账本再新建记录。',
+                        '${const JsonEncoder.withIndent('  ').convert(write.payload)}\n\n请求可能已在云端服务保存。放弃只删除本机待重试内容，先检查账本再新建记录。',
                         label: '放弃重试',
                       )) {
                         await app.device.write('pending_$kind', null);

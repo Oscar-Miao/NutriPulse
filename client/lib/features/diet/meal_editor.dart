@@ -586,8 +586,13 @@ class _FoodSearchState extends State<FoodSearch> {
   final search = TextEditingController();
   late Future<List<Json>> list = load('');
   Future<List<Json>> load(String q) async {
+    if (q.isEmpty) {
+      final frequent = (await widget.app.api.get('/foods/frequent')).rows('items');
+      if (frequent.isNotEmpty) return frequent;
+      return (await widget.app.api.get('/foods?q=')).rows('items').take(20).toList();
+    }
     final data = await widget.app.api.get(
-      q.isEmpty ? '/foods/frequent' : '/foods?q=${Uri.encodeQueryComponent(q)}',
+      '/foods?q=${Uri.encodeQueryComponent(q)}',
     );
     return data.rows('items');
   }

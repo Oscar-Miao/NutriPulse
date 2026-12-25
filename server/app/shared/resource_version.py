@@ -2,7 +2,7 @@
 import re
 
 from app.shared.errors import require
-from app.shared.util import USER_ID
+from app.shared.util import current_user_id
 
 
 def expected_version(data: dict) -> str:
@@ -14,5 +14,5 @@ def expected_version(data: dict) -> str:
 
 
 def resource_version(db, revision: int) -> str:
-    epoch = db.execute('SELECT version FROM privacy_settings WHERE user_id=?', (USER_ID,)).fetchone()[0]
+    epoch = db.execute('SELECT version FROM privacy_settings WHERE user_id=?', (current_user_id(),)).fetchone()[0]
     return f'{epoch}:{revision}'

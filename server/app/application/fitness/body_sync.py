@@ -7,7 +7,7 @@ from app.infrastructure.db.database import connect, transaction
 from app.shared.errors import ApiError, require
 from app.shared.measurement_time import measurement_time_key
 from app.shared.resource_version import expected_version, resource_version
-from app.shared.util import USER_ID, as_json, utc_now
+from app.shared.util import current_user_id, as_json, utc_now
 
 
 TYPES = ('body_weight', 'body_fat')
@@ -68,7 +68,7 @@ def prepare(page, key: str | None, data: dict) -> dict:
 
 def _connection(db, ident):
     row = db.execute("SELECT id,scopes_json FROM device_connections WHERE id=? AND user_id=? AND provider='health_connect' AND status='ACTIVE'",
-                     (ident, USER_ID)).fetchone()
+                     (ident, current_user_id())).fetchone()
     if row is None:
         raise ApiError('NOT_FOUND', '健康连接不存在或已停止', 404)
     return row

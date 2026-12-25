@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -8,6 +9,7 @@ import 'features/diet/diet_page.dart';
 import 'features/fitness/fitness_page.dart';
 import 'features/eat/eat_page.dart';
 import 'features/analytics/analytics_page.dart';
+import 'features/auth/auth_page.dart';
 import 'features/profile/profile_page.dart';
 import 'ui/design.dart';
 
@@ -25,6 +27,7 @@ class NutriPulseStart extends StatefulWidget {
 
 class _NutriPulseStartState extends State<NutriPulseStart> {
   AppController? controller;
+  String? unauthenticatedUrl;
   Object? error;
   bool loading = true;
 
@@ -38,17 +41,29 @@ class _NutriPulseStartState extends State<NutriPulseStart> {
     setState(() {
       loading = true;
       error = null;
+      unauthenticatedUrl = null;
     });
     try {
       final settings = await widget.device.settings();
       if (!mounted) return;
+      final url = settings['url'] as String;
+      final token = settings['token'] as String;
+      if (token.trim().isEmpty) {
+        setState(() {
+          controller?.api.close(force: true);
+          controller?.dispose();
+          controller = null;
+          unauthenticatedUrl = url;
+        });
+        return;
+      }
       setState(() {
+        controller?.api.close(force: true);
+        controller?.dispose();
         controller = AppController(
-          ApiClient(
-            baseUrl: settings['url'] as String,
-            token: settings['token'] as String,
-          ),
+          ApiClient(baseUrl: url, token: token),
           widget.device,
+          onSignedOut: load,
         );
       });
     } catch (failure) {
@@ -69,6 +84,21 @@ class _NutriPulseStartState extends State<NutriPulseStart> {
   @override
   Widget build(BuildContext context) {
     if (controller != null) return NutriPulse(controller: controller!);
+    if (unauthenticatedUrl != null) {
+      return MaterialApp(
+        title: 'NutriPulse',
+        debugShowCheckedModeBanner: false,
+        theme: appTheme(),
+        locale: const Locale('zh', 'CN'),
+        supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: AuthPage(
+          device: widget.device,
+          initialUrl: unauthenticatedUrl!,
+          onAuthenticated: load,
+        ),
+      );
+    }
     final credentialFailure =
         error is PlatformException &&
         (error as PlatformException).code == 'CREDENTIALS_UNREADABLE';
@@ -93,7 +123,7 @@ class _NutriPulseStartState extends State<NutriPulseStart> {
                           if (!await confirm(
                             context,
                             '清除本机访问凭据？',
-                            '清除后需重新配对电脑服务。账本、健康记录与本机照片草稿保留。',
+                            '清除后需重新登录云端账号。账本、健康记录与本机照片草稿保留。',
                           )) {
                             return;
                           }
@@ -132,117 +162,101 @@ class HomeShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    const labels = ['饮食', '健身', '吃什么', '数据', '我的'];
+    const labels = ['摘要', '训练', '吃什么', '数据', '浏览'];
     const icons = [
-      Icons.restaurant_rounded,
-      Icons.fitness_center_rounded,
-      Icons.auto_awesome,
+      Icons.favorite_rounded,
+      Icons.local_fire_department_rounded,
+      Icons.auto_awesome_rounded,
       Icons.bar_chart_rounded,
-      Icons.person_outline_rounded,
+      Icons.grid_view_rounded,
     ];
     return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 54,
-        titleSpacing: 20,
-        title: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.favorite_rounded, color: P.green, size: 24),
-            SizedBox(width: 7),
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'NutriPulse',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-                ),
-              ),
-            ),
+      extendBody: true,
+      body: SafeArea(
+        bottom: false,
+        child: IndexedStack(
+          index: app.tab,
+          children: const [
+            DietPage(),
+            FitnessPage(),
+            EatPage(),
+            AnalyticsPage(),
+            ProfilePage(),
           ],
         ),
-        actions: [
-          IconButton(
-            tooltip: '电脑连接设置',
-            onPressed: () => connectionSheet(context),
-            icon: const Icon(Icons.wifi_rounded, color: P.muted),
-          ),
-          const SizedBox(width: 8),
-        ],
       ),
-      body: IndexedStack(
-        index: app.tab,
-        children: const [
-          DietPage(),
-          FitnessPage(),
-          EatPage(),
-          AnalyticsPage(),
-          ProfilePage(),
-        ],
-      ),
-      bottomNavigationBar: Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(top: BorderSide(color: P.line)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: 76,
-            child: Row(
-              children: List.generate(5, (i) {
-                final selected = app.tab == i;
-                return Expanded(
-                  child: Semantics(
-                    selected: selected,
-                    button: true,
-                    label: labels[i],
-                    child: InkWell(
-                      key: ValueKey('nav-$i'),
-                      onTap: () => app.navigate(i),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: i == 2 ? 42 : 38,
-                            height: i == 2 ? 42 : 32,
-                            decoration: BoxDecoration(
-                              color: i == 2
-                                  ? P.green
-                                  : selected
-                                  ? P.softGreen
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(
-                                i == 2 ? 15 : 11,
-                              ),
-                            ),
-                            child: Icon(
-                              icons[i],
-                              size: i == 2 ? 24 : 23,
-                              color: i == 2
-                                  ? Colors.white
-                                  : selected
-                                  ? (i == 1 ? P.red : P.deepGreen)
-                                  : P.muted,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            labels[i],
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: selected ? P.deepGreen : P.muted,
-                              fontWeight: selected
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(32),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: Container(
+                height: 62,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.78),
+                  borderRadius: BorderRadius.circular(32),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    width: 0.8,
                   ),
-                );
-              }),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x16000000),
+                      blurRadius: 24,
+                      offset: Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: List.generate(5, (i) {
+                    final selected = app.tab == i;
+                    final color = selected ? P.blue : P.secondary;
+                    return Expanded(
+                      child: Semantics(
+                        selected: selected,
+                        button: true,
+                        label: labels[i],
+                        child: InkWell(
+                          key: ValueKey('nav-$i'),
+                          borderRadius: BorderRadius.circular(26),
+                          onTap: () => app.navigate(i),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            decoration: BoxDecoration(
+                              color: selected ? P.softBlue : Colors.transparent,
+                              borderRadius: BorderRadius.circular(26),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(icons[i], size: 21, color: color),
+                                const SizedBox(height: 2),
+                                Text(
+                                  labels[i],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: color,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
             ),
           ),
         ),

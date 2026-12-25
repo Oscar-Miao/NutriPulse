@@ -1,0 +1,31 @@
+# Standalone one-click Docker Compose for local evaluation / grading (no external network required)
+# Usage: docker compose -f docker-compose.local.yml up --build
+services:
+  nutripulse-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nutripulse-local
+    init: true
+    restart: unless-stopped
+    environment:
+      NUTRIPULSE_MODE: cloud
+      NUTRIPULSE_HOST: 0.0.0.0
+      NUTRIPULSE_PORT: "8787"
+      NUTRIPULSE_API_TOKEN: ${NUTRIPULSE_API_TOKEN:-nutripulse-local-demo-token-2026}
+      NUTRIPULSE_LLM_BASE_URL: ${NUTRIPULSE_LLM_BASE_URL:-}
+      NUTRIPULSE_LLM_API_KEY: ${NUTRIPULSE_LLM_API_KEY:-}
+      NUTRIPULSE_LLM_MODEL: ${NUTRIPULSE_LLM_MODEL:-}
+      NUTRIPULSE_VLM_BASE_URL: ${NUTRIPULSE_VLM_BASE_URL:-}
+      NUTRIPULSE_VLM_API_KEY: ${NUTRIPULSE_VLM_API_KEY:-}
+      NUTRIPULSE_VLM_MODEL: ${NUTRIPULSE_VLM_MODEL:-}
+      NUTRIPULSE_DB: /app/data/nutripulse.sqlite3
+      NUTRIPULSE_BACKUP_DIR: /app/data/backups
+      NUTRIPULSE_REPORT_FONT: /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc
+    ports:
+      - "8787:8787"
+    volumes:
+      - nutripulse_local_data:/app/data
+
+volumes:
+  nutripulse_local_data:

@@ -7,7 +7,7 @@ from app.infrastructure.db.database import transaction
 from app.infrastructure.agent.sharing import check_policy_version
 from app.shared.errors import ApiError
 from app.shared.observability import log_failure
-from app.shared.util import USER_ID, as_json, utc_now
+from app.shared.util import current_user_id, as_json, utc_now
 
 
 ACTIVE = ('QUEUED', 'PROCESSING')
@@ -44,7 +44,7 @@ class AgentOperation:
     def check_active(self, db) -> None:
         self.check()
         row = db.execute('SELECT status,policy_version FROM agent_tasks WHERE id=? AND user_id=?',
-                         (self.id, USER_ID)).fetchone()
+                         (self.id, current_user_id())).fetchone()
         if row is None or row['status'] not in ACTIVE:
             raise ApiError('CANCELLED', '任务已结束或已清除', 409)
         check_policy_version(db, row['policy_version'])
@@ -54,13 +54,13 @@ class AgentOperation:
         self.check()
         db.execute("""UPDATE agent_tasks SET status='SUCCEEDED',result_json=?,finished_at=?
             WHERE id=? AND user_id=? AND status='PROCESSING'""",
-                   (as_json(result) if persist_result else None, utc_now(), self.id, USER_ID))
+                   (as_json(result) if persist_result else None, utc_now(), self.id, current_user_id()))
 
     def cancel(self, code: str = 'CANCELLED') -> None:
         with self.lock:
             with transaction() as db:
                 row = db.execute('SELECT * FROM agent_tasks WHERE id=? AND user_id=?',
-                                 (self.id, USER_ID)).fetchone()
+                                 (self.id, current_user_id())).fetchone()
                 if row is None or row['status'] not in ACTIVE:
                     return
                 db.execute('UPDATE agent_tasks SET status=?,error_code=?,error_message=?,finished_at=? WHERE id=?',
