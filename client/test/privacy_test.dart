@@ -243,6 +243,8 @@ void main() {
       await tester.pumpWidget(host(app, const Scaffold(body: DietPage())));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('删除无法读取的草稿'), 250);
+      await tester.ensureVisible(find.text('删除无法读取的草稿'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('删除无法读取的草稿'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('确认'));

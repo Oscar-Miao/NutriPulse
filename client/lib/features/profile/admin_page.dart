@@ -157,33 +157,42 @@ class _AdminPageState extends State<AdminPage> {
             refresh: () async => _reload(),
             children: [
               Panel(
-                color: const Color(0xFF18392C),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      '全站用户与 AI 成本概览',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    const Row(
+                      children: [
+                        Icon(
+                          Icons.admin_panel_settings_outlined,
+                          size: 16,
+                          color: P.blue,
+                        ),
+                        SizedBox(width: 5),
+                        Text(
+                          '全站用户与 AI 成本概览',
+                          style: TextStyle(
+                            color: P.blue,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     Row(
                       children: [
                         Expanded(
                           child: metric(
                             '待审批',
                             userStats.i('pending'),
-                            color: const Color(0xFFF1C40F),
+                            color: P.carb,
                           ),
                         ),
                         Expanded(
                           child: metric(
                             '今日 LLM',
                             aiStats.i('today_llm_calls'),
-                            color: P.cyan,
+                            color: P.blue,
                           ),
                         ),
                         Expanded(
@@ -195,21 +204,21 @@ class _AdminPageState extends State<AdminPage> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 10),
+                      child: Divider(height: 0.5, color: P.line),
+                    ),
                     note(
                       '总用户 ${userStats.i('total')}（活跃 ${userStats.i('active')}）· 累计估算费用 ¥${aiStats.n('estimated_total_rmb').toStringAsFixed(3)}',
-                      color: Colors.white70,
                     ),
                     note(
                       '浏览器也可访问 ${app.api.baseUrl}/admin 进行网页端审批',
-                      color: Colors.white60,
                     ),
                   ],
                 ),
               ),
               if (pending.isNotEmpty)
                 Panel(
-                  color: const Color(0xFFFFF8E7),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [

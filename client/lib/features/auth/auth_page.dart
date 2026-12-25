@@ -123,16 +123,20 @@ class _AuthPageState extends State<AuthPage> {
             children: [
               const Row(
                 children: [
-                  Icon(Icons.favorite_rounded, color: P.green, size: 34),
-                  SizedBox(width: 10),
+                  Icon(Icons.favorite_rounded, color: P.red, size: 30),
+                  SizedBox(width: 9),
                   Text(
                     'NutriPulse',
-                    style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+                    style: TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.6,
+                    ),
                   ),
                 ],
               ),
               const SizedBox(height: 6),
-              note('反断签弹性健康管理 · 多智能体饮食与训练调度'),
+              note('弹性健康管理与智能饮食训练调度'),
               const SizedBox(height: 22),
               Panel(
                 child: Column(
@@ -243,7 +247,7 @@ class _AuthPageState extends State<AuthPage> {
                     FilledButton(
                       onPressed: _busy ? null : _submit,
                       style: FilledButton.styleFrom(
-                        backgroundColor: P.green,
+                        backgroundColor: P.blue,
                         padding: const EdgeInsets.symmetric(vertical: 14),
                       ),
                       child: Text(

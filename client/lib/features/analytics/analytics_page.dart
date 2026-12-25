@@ -67,7 +67,7 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
           readOnly: readOnly,
           refresh: () async => app.refresh(),
           children: [
-            title('数据洞察', subtitle: 'ANALYTICS HUB · 看见每一天的改变'),
+            title('数据', subtitle: '能量趋势、宏量结构与周报'),
             SizedBox(
               width: double.infinity,
               child: SegmentedButton<String>(

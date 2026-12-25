@@ -213,6 +213,8 @@ void main() {
       api.meal['status'] = 'CONSUMED';
       api.meal['version'] = '1:2';
       await tester.scrollUntilVisible(find.text('确认吃过'), 250);
+      await tester.ensureVisible(find.text('确认吃过'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('确认吃过'));
       await tester.pumpAndSettle();
       expect(api.edits, 1);

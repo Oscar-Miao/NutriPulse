@@ -90,7 +90,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('1 秒状态感知'), findsOneWidget);
-    await tester.tap(find.text('😴 疲惫'));
+    await tester.tap(find.text('偏低'));
     await tester.pumpAndSettle();
     expect(api.calls.any((c) => c.$1 == 'POST' && c.$2 == '/checkins/today'), isTrue);
     expect(find.textContaining('深圳 小雨'), findsOneWidget);

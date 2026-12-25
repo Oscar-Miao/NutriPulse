@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -161,109 +162,101 @@ class HomeShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    const labels = ['饮食', '健身', '吃什么', '数据', '我的'];
+    const labels = ['摘要', '训练', '吃什么', '数据', '浏览'];
     const icons = [
-      Icons.restaurant_rounded,
-      Icons.fitness_center_rounded,
-      Icons.auto_awesome,
+      Icons.favorite_rounded,
+      Icons.local_fire_department_rounded,
+      Icons.auto_awesome_rounded,
       Icons.bar_chart_rounded,
-      Icons.person_outline_rounded,
+      Icons.grid_view_rounded,
     ];
     return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 54,
-        titleSpacing: 20,
-        title: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.favorite_rounded, color: P.green, size: 24),
-            SizedBox(width: 7),
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'NutriPulse',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-                ),
-              ),
-            ),
+      extendBody: true,
+      body: SafeArea(
+        bottom: false,
+        child: IndexedStack(
+          index: app.tab,
+          children: const [
+            DietPage(),
+            FitnessPage(),
+            EatPage(),
+            AnalyticsPage(),
+            ProfilePage(),
           ],
         ),
       ),
-      body: IndexedStack(
-        index: app.tab,
-        children: const [
-          DietPage(),
-          FitnessPage(),
-          EatPage(),
-          AnalyticsPage(),
-          ProfilePage(),
-        ],
-      ),
-      bottomNavigationBar: Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          border: Border(top: BorderSide(color: P.line)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: 76,
-            child: Row(
-              children: List.generate(5, (i) {
-                final selected = app.tab == i;
-                return Expanded(
-                  child: Semantics(
-                    selected: selected,
-                    button: true,
-                    label: labels[i],
-                    child: InkWell(
-                      key: ValueKey('nav-$i'),
-                      onTap: () => app.navigate(i),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: i == 2 ? 42 : 38,
-                            height: i == 2 ? 42 : 32,
-                            decoration: BoxDecoration(
-                              color: i == 2
-                                  ? P.green
-                                  : selected
-                                  ? P.softGreen
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(
-                                i == 2 ? 15 : 11,
-                              ),
-                            ),
-                            child: Icon(
-                              icons[i],
-                              size: i == 2 ? 24 : 23,
-                              color: i == 2
-                                  ? Colors.white
-                                  : selected
-                                  ? (i == 1 ? P.red : P.deepGreen)
-                                  : P.muted,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            labels[i],
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: selected ? P.deepGreen : P.muted,
-                              fontWeight: selected
-                                  ? FontWeight.w700
-                                  : FontWeight.w400,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(32),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: Container(
+                height: 62,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.78),
+                  borderRadius: BorderRadius.circular(32),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    width: 0.8,
                   ),
-                );
-              }),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x16000000),
+                      blurRadius: 24,
+                      offset: Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: List.generate(5, (i) {
+                    final selected = app.tab == i;
+                    final color = selected ? P.blue : P.secondary;
+                    return Expanded(
+                      child: Semantics(
+                        selected: selected,
+                        button: true,
+                        label: labels[i],
+                        child: InkWell(
+                          key: ValueKey('nav-$i'),
+                          borderRadius: BorderRadius.circular(26),
+                          onTap: () => app.navigate(i),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            decoration: BoxDecoration(
+                              color: selected ? P.softBlue : Colors.transparent,
+                              borderRadius: BorderRadius.circular(26),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(icons[i], size: 21, color: color),
+                                const SizedBox(height: 2),
+                                Text(
+                                  labels[i],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: color,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+              ),
             ),
           ),
         ),

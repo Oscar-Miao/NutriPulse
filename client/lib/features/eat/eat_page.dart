@@ -98,30 +98,60 @@ class _EatPageState extends State<EatPage> {
           builder: (data) => PageBody(
             refresh: () async => app.refresh(),
             children: [
-              title('今天，吃点什么？', subtitle: 'WHAT TO EAT · 把纠结交给营养预算'),
+              title('吃什么', subtitle: '营养预算与智能餐食顾问'),
               Panel(
-                color: P.softGreen,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    section(
-                      '今日剩余营养预算',
-                      trailing: const Icon(
-                        Icons.auto_awesome,
-                        color: P.deepGreen,
-                      ),
+                    Row(
+                      children: [
+                        const Icon(Icons.eco_rounded, size: 16, color: P.green),
+                        const SizedBox(width: 5),
+                        const Expanded(
+                          child: Text(
+                            '今日剩余营养预算',
+                            style: TextStyle(
+                              color: P.green,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          goalNames[data[1].obj('goal').s('goal_type')] ??
+                              '未设目标',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: P.secondary,
+                          ),
+                        ),
+                      ],
                     ),
-                    Text(
-                      '${data[0]['has_target'] == true ? display(data[0].obj('energy')['remaining_kcal']) : '--'} kcal',
-                      style: const TextStyle(
-                        color: P.deepGreen,
-                        fontSize: 35,
-                        fontWeight: FontWeight.w800,
-                      ),
+                    const SizedBox(height: 8),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          data[0]['has_target'] == true
+                              ? display(data[0].obj('energy')['remaining_kcal'])
+                              : '--',
+                          style: const TextStyle(
+                            color: P.ink,
+                            fontSize: 34,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.6,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Text(
+                          '千卡',
+                          style: TextStyle(fontSize: 14, color: P.secondary),
+                        ),
+                      ],
                     ),
-                    note(
-                      '${goalNames[data[1].obj('goal').s('goal_type')] ?? '未设阶段目标'} · 结合营养缺口、偏好和过敏忌口推荐',
-                    ),
+                    const SizedBox(height: 6),
                     note(
                       '蛋白质目标 ${display(data[0].obj('target')['protein_g'])}g · 已摄入 ${display(data[0].obj('macros')['protein_g'], 1)}g',
                     ),

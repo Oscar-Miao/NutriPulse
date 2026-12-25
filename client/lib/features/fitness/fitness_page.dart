@@ -95,12 +95,12 @@ class _FitnessPageState extends State<FitnessPage> {
           refresh: () async => app.refresh(),
           children: [
             title(
-              '今日训练',
-              subtitle: 'FITNESS HUB · 做训练，看容量',
+              '训练',
+              subtitle: '${userToday().month}月${userToday().day}日 · 活动与计划',
               trailing: pill(
-                '${userToday().month}月${userToday().day}日',
+                '目标 ${display(summary['activity_goal_kcal'])} 千卡',
                 color: P.red,
-                background: const Color(0xFFFFEEEE),
+                background: P.softRed,
               ),
             ),
             const WorkoutPendingBanner(),
@@ -108,33 +108,93 @@ class _FitnessPageState extends State<FitnessPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  section(
-                    '活动能量',
-                    trailing: pill(
-                      '目标 ${display(summary['activity_goal_kcal'])} kcal',
-                      color: P.red,
-                      background: const Color(0xFFFFEEEE),
-                    ),
-                  ),
-                  Text(
-                    '${display(summary.obj('energy')['activity_kcal'])} kcal',
-                    style: const TextStyle(
-                      fontSize: 35,
-                      fontWeight: FontWeight.w800,
-                      color: P.red,
-                    ),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.local_fire_department_rounded,
+                        size: 16,
+                        color: P.red,
+                      ),
+                      const SizedBox(width: 5),
+                      const Expanded(
+                        child: Text(
+                          '活动能量',
+                          style: TextStyle(
+                            color: P.red,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '目标 ${display(summary['activity_goal_kcal'])} 千卡',
+                        style: const TextStyle(fontSize: 12, color: P.secondary),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 10),
-                  LinearProgressIndicator(
-                    value: summary.n('activity_goal_kcal') > 0
-                        ? (summary.obj('energy').n('activity_kcal') /
-                                  summary.n('activity_goal_kcal'))
-                              .clamp(0, 1)
-                        : 0,
-                    color: P.red,
-                    backgroundColor: const Color(0xFFFFEEEE),
-                    minHeight: 8,
-                    borderRadius: BorderRadius.circular(6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.baseline,
+                          textBaseline: TextBaseline.alphabetic,
+                          children: [
+                            Text(
+                              display(summary.obj('energy')['activity_kcal']),
+                              style: const TextStyle(
+                                fontSize: 34,
+                                fontWeight: FontWeight.w700,
+                                color: P.ink,
+                                letterSpacing: -0.6,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            const Text(
+                              '千卡',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: P.secondary,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(
+                        width: 96,
+                        height: 36,
+                        child: CustomPaint(
+                          painter: MicroBarPainter([
+                            180,
+                            290,
+                            140,
+                            310,
+                            260,
+                            120,
+                            summary.obj('energy').n('activity_kcal') > 0
+                                ? summary.obj('energy').n('activity_kcal')
+                                : 40,
+                          ], P.red),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(
+                      value: summary.n('activity_goal_kcal') > 0
+                          ? (summary.obj('energy').n('activity_kcal') /
+                                    summary.n('activity_goal_kcal'))
+                                .clamp(0, 1)
+                          : 0,
+                      color: P.red,
+                      backgroundColor: P.track,
+                      minHeight: 6,
+                    ),
                   ),
                   const SizedBox(height: 22),
                   Row(

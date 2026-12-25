@@ -65,19 +65,28 @@ class _AgentMemoryPageState extends State<AgentMemoryPage> {
             refresh: () async => app.refresh(),
             children: [
               Panel(
-                color: const Color(0xFF18392C),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      '智能体性能与安全指标',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    const Row(
+                      children: [
+                        Icon(
+                          Icons.psychology_outlined,
+                          size: 16,
+                          color: P.indigo,
+                        ),
+                        SizedBox(width: 5),
+                        Text(
+                          '智能体性能与安全指标',
+                          style: TextStyle(
+                            color: P.indigo,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     Row(
                       children: [
                         Expanded(
@@ -91,22 +100,24 @@ class _AgentMemoryPageState extends State<AgentMemoryPage> {
                           child: metric(
                             'P95 延迟 ms',
                             traceStats.i('latency_p95_ms'),
-                            color: P.cyan,
+                            color: P.blue,
                           ),
                         ),
                         Expanded(
                           child: metric(
                             '采纳率 %',
                             cards.n('acceptance_rate') * 100,
-                            color: P.blue,
+                            color: P.indigo,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 10),
+                      child: Divider(height: 0.5, color: P.line),
+                    ),
                     note(
                       '累计轨迹 ${traceStats.i('total_traces')} 条 · 平均仲裁轮数 ${traceStats.n('avg_rounds')} · 规则降级 ${traceStats.i('degraded_count')} 次 · 长期记忆 ${metrics.i('memories_count')} 条',
-                      color: Colors.white70,
                     ),
                   ],
                 ),

@@ -72,13 +72,12 @@ class ProfilePage extends StatelessWidget {
           readOnly: readOnly,
           refresh: () async => app.refresh(),
           children: [
-            title('个人中心', subtitle: 'PROFILE HUB · 让每一个目标更懂你'),
+            title('浏览', subtitle: '个人档案、偏好与健康类别'),
             Panel(
-              color: P.softGreen,
               child: Row(
                 children: [
-                  AvatarPicture(data: data.obj('avatar'), size: 58),
-                  const SizedBox(width: 16),
+                  AvatarPicture(data: data.obj('avatar'), size: 54),
+                  const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -86,8 +85,9 @@ class ProfilePage extends StatelessWidget {
                         Text(
                           p.s('display_name'),
                           style: const TextStyle(
-                            fontSize: 21,
-                            fontWeight: FontWeight.w800,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.3,
                           ),
                         ),
                         note(
@@ -98,7 +98,7 @@ class ProfilePage extends StatelessWidget {
                   ),
                   IconButton(
                     tooltip: '管理头像',
-                    icon: const Icon(Icons.edit_outlined, color: P.green),
+                    icon: const Icon(Icons.edit_outlined, color: P.blue),
                     onPressed: () => Navigator.push(
                       context,
                       MaterialPageRoute(builder: (_) => const AvatarPage()),
@@ -234,19 +234,24 @@ class ProfilePage extends StatelessWidget {
                 '热量调整 ${data.obj('goal')['calorie_adjustment_override'] == null ? '采用阶段默认' : '${data.obj('goal')['calorie_adjustment_override']} kcal/日（手工）'}；点击当前阶段可修改详情。',
               ),
             Panel(
-              color: const Color(0xFF18392C),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    '你的代谢与每日目标',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  const Row(
+                    children: [
+                      Icon(Icons.bolt_rounded, size: 16, color: P.green),
+                      SizedBox(width: 5),
+                      Text(
+                        '你的代谢与每日目标',
+                        style: TextStyle(
+                          color: P.green,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 14),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
@@ -254,7 +259,7 @@ class ProfilePage extends StatelessWidget {
                         child: metric(
                           'BMR · kcal',
                           t['bmr_kcal'],
-                          color: P.green,
+                          color: P.ink,
                         ),
                       ),
                       Expanded(
@@ -265,46 +270,47 @@ class ProfilePage extends StatelessWidget {
                         ),
                       ),
                       Expanded(
-                        child: metric('饮水 · ml', t['water_ml'], color: P.cyan),
+                        child: metric('饮水 · ml', t['water_ml'], color: P.blue),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 16),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Divider(height: 0.5, color: P.line),
+                  ),
                   Text(
                     '每日摄入 ${targetText('kcal')} kcal',
                     style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
+                      color: P.ink,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 15,
                     ),
                   ),
                   note(
                     '碳水 ${targetText('carb_g')}g · 蛋白 ${targetText('protein_g')}g · 脂肪 ${targetText('fat_g')}g',
-                    color: Colors.white70,
                   ),
                   note(
                     t.isEmpty
                         ? '请在“代谢与营养目标”确认适用范围，并完善计算资料和阶段目标'
                         : '算法 ${t['algorithm_version'] ?? '服务端计算'} · 生效 ${t['effective_from']}',
-                    color: Colors.white60,
                   ),
                   if (data.obj('metabolism').s('target_eligibility') !=
                       'eligible')
                     note(
                       '自动目标暂停：${eligibilityLabels[data.obj('metabolism').s('target_eligibility')] ?? '适用范围未确认'}。手工记账和历史记录仍可使用。',
-                      color: Colors.white70,
+                      color: P.red,
                     ),
                   if (t.obj('locked_fields').isNotEmpty)
-                    note('含手工锁定目标，后续自动重算会保留锁定值。', color: Colors.white70),
+                    note('含手工锁定目标，后续自动重算会保留锁定值。'),
                   if (data.obj('metabolism').s('tdee_method') == 'trend' &&
                       data.obj('calibration').isEmpty)
                     note(
                       '原趋势校准数据已清除，自动目标暂停。请重新校准或在“趋势校准”中恢复活动系数估算。',
-                      color: Colors.white70,
+                      color: P.red,
                     ),
                   if (t.isNotEmpty) ...[
                     note(
-                      '创建 ${t['created_at'] ?? '未记录'} · 资料版本 ${t['profile_version'] ?? '未记录'}',
-                      color: Colors.white60,
+                      '创建 ${_fmtTimestamp(t['created_at'])} · 资料版本 ${t['profile_version'] ?? '未记录'}',
                     ),
                     note(
                       inputs['bmr_method'] == 'manual'
@@ -314,27 +320,22 @@ class ProfilePage extends StatelessWidget {
                                 : inputs['formula_sex'] == 'female'
                                 ? '女性'
                                 : '未记录'}',
-                      color: Colors.white60,
                     ),
                     note(
                       '活动系数 ${inputs['activity_factor'] ?? '未记录'}；以上为该目标的历史输入。',
-                      color: Colors.white60,
                     ),
                     if (inputs.containsKey('calorie_adjustment_kcal'))
                       note(
                         '目标体重输入 ${inputs['goal_target_weight_kg'] ?? '未设置'} kg · 计划日期 ${inputs['goal_target_date'] ?? '未设置'}\n'
                         '热量调整 ${inputs['calorie_adjustment_kcal']} kcal/日（${inputs['custom_calorie_adjustment'] == true ? '手工' : '阶段默认'}）。',
-                        color: Colors.white60,
                       ),
                     if (inputs.containsKey('occupation_activity'))
                       note(
                         '当时活动画像：${occupationActivityNames[inputs['occupation_activity']] ?? '职业活动未填写'} · 平均步数 ${inputs['average_steps_per_day'] ?? '未知'}（自填参考，未另外折算热量）。',
-                        color: Colors.white60,
                       ),
                     if (inputs['tdee_method'] == 'trend')
                       note(
                         'TDEE 使用 ${inputs['calibration_period_start']} 至 ${inputs['calibration_period_end']} 的观测校准，未与活动系数相乘。',
-                        color: Colors.white70,
                       ),
                   ],
                 ],

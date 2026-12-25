@@ -3,7 +3,7 @@ import '../../core/app_scope.dart';
 import '../../core/data.dart';
 import '../../ui/design.dart';
 
-/// 1 秒主观状态打卡 + 手机硬件计步同步条（Layer-1 瞬时上下文感知入口）。
+/// Clean Apple Health style 1-second subjective energy check-in & hardware pedometer sync.
 class CheckinPanel extends StatefulWidget {
   final String date;
   const CheckinPanel({super.key, required this.date});
@@ -45,7 +45,6 @@ class _CheckinPanelState extends State<CheckinPanel> {
         }
       });
     } catch (_) {
-      // Non-blocking enhancement: keep home ledger usable even if offline.
       if (mounted) setState(() => _loaded = false);
     }
   }
@@ -68,7 +67,7 @@ class _CheckinPanelState extends State<CheckinPanel> {
       final hasCard = res['card'] is Map && object(res['card']).s('id').isNotEmpty;
       message(
         context,
-        hasCard ? '状态已更新，弹性调度 Agent 已生成新建议' : '今日状态已记录，已同步至感知记忆层',
+        hasCard ? '状态已更新，智能调度已刷新今日建议' : '今日精力状态已记录',
       );
       app.refresh();
     } on Exception catch (error) {
@@ -83,7 +82,7 @@ class _CheckinPanelState extends State<CheckinPanel> {
     try {
       final reading = await app.syncPhoneSteps();
       if (!context.mounted) return;
-      message(context, '已同步手机计步：${reading.steps} 步（${reading.source}）');
+      message(context, '已同步手机计步：${reading.steps} 步');
     } on Exception catch (error) {
       if (context.mounted) message(context, error);
     } finally {
@@ -104,61 +103,109 @@ class _CheckinPanelState extends State<CheckinPanel> {
     final weather = _checkin?.obj('weather');
     final hasWeather = weather != null && weather.isNotEmpty;
     const levels = [
-      (1, '😴 疲惫', P.red),
-      (2, '🙂 一般', P.blue),
-      (3, '⚡ 充沛', P.green),
+      (1, '偏低'),
+      (2, '平稳'),
+      (3, '充沛'),
     ];
 
     return Panel(
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.bolt_rounded, size: 18, color: P.cyan),
-              const SizedBox(width: 6),
+              const Icon(Icons.bolt_rounded, size: 16, color: P.indigo),
+              const SizedBox(width: 5),
               const Expanded(
                 child: Text(
                   '1 秒状态感知',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13.5,
+                    color: P.indigo,
+                  ),
                 ),
               ),
-              if (hasWeather)
-                pill(
-                  '${weather.s('city')} ${weather.s('condition')} ${weather['temperature_c']}°C',
+              if (hasWeather) ...[
+                const Icon(
+                  Icons.cloud_outlined,
+                  size: 14,
+                  color: P.secondary,
                 ),
-              const SizedBox(width: 6),
+                const SizedBox(width: 4),
+                Text(
+                  '${weather.s('city')} ${weather.s('condition')} ${weather['temperature_c']}°',
+                  style: const TextStyle(fontSize: 12, color: P.secondary),
+                ),
+                const SizedBox(width: 10),
+              ],
               InkWell(
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(8),
                 onTap: _syncingSteps ? null : () => _syncHardwareSteps(context, app),
-                child: pill(_syncingSteps ? '同步中…' : '同步计步'),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Text(
+                    _syncingSteps ? '同步中…' : '同步计步',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: P.blue,
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 10),
-          Row(
-            children: [
-              for (final item in levels) ...[
-                Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.only(right: item.$1 < 3 ? 8 : 0),
-                    child: ChoiceChip(
-                      selected: _checkin != null && _selectedEnergy == item.$1,
-                      label: Center(
-                        child: Text(
-                          item.$2,
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+          // Authentic iOS Segmented Control for subjective energy level (zero emoji)
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: P.background,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                for (final item in levels)
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: _saving ? null : () => _submit(context, app, item.$1),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        decoration: BoxDecoration(
+                          color: _checkin != null && _selectedEnergy == item.$1
+                              ? P.surface
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: _checkin != null && _selectedEnergy == item.$1
+                              ? const [
+                                  BoxShadow(
+                                    color: Color(0x14000000),
+                                    blurRadius: 4,
+                                    offset: Offset(0, 1),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Center(
+                          child: Text(
+                            item.$2,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: _checkin != null && _selectedEnergy == item.$1
+                                  ? P.ink
+                                  : P.secondary,
+                            ),
+                          ),
                         ),
                       ),
-                      selectedColor: item.$3.withValues(alpha: 0.16),
-                      onSelected: _saving
-                          ? null
-                          : (_) => _submit(context, app, item.$1),
                     ),
                   ),
-                ),
               ],
-            ],
+            ),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -167,9 +214,20 @@ class _CheckinPanelState extends State<CheckinPanel> {
             children: _quickTags.map((tag) {
               final active = _selectedTags.contains(tag);
               return FilterChip(
-                label: Text(tag, style: const TextStyle(fontSize: 11)),
+                label: Text(
+                  tag,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active ? P.indigo : P.secondary,
+                  ),
+                ),
                 selected: active,
+                showCheckmark: false,
+                selectedColor: P.softIndigo,
+                backgroundColor: P.background,
                 visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 onSelected: _saving
                     ? null
                     : (selected) {
@@ -187,15 +245,6 @@ class _CheckinPanelState extends State<CheckinPanel> {
               );
             }).toList(),
           ),
-          if (_checkin != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: note(
-                '当前感知：${_checkin!.s('energy_label')}'
-                '${_selectedTags.isEmpty ? '' : ' · ${_selectedTags.join('、')}'}'
-                '（${app.device.hardwareSensor.platformLabel}）',
-              ),
-            ),
         ],
       ),
     );
