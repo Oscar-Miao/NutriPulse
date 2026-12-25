@@ -8,6 +8,14 @@ import '../../ui/forms.dart';
 import 'chat_page.dart';
 import 'recommendation_evidence.dart';
 
+String _defaultMealForNow() {
+  final h = userNow().hour;
+  if (h < 10) return 'breakfast';
+  if (h < 14) return 'lunch';
+  if (h < 16) return 'snack';
+  return 'dinner';
+}
+
 class EatPage extends StatefulWidget {
   const EatPage({super.key});
   @override
@@ -15,12 +23,26 @@ class EatPage extends StatefulWidget {
 }
 
 class _EatPageState extends State<EatPage> {
-  String meal = 'lunch', scenario = 'self_cook', pageDay = today();
+  static const _quickCravings = ['15分钟高蛋白', '雨天热汤面', '解馋不爆卡', '外卖少油'];
+
+  late String meal = _defaultMealForNow();
+  String scenario = 'self_cook';
+  String pageDay = today();
   bool busy = false;
   bool scenarioTouched = false;
   int seenRevision = -1;
+  int _featuredIndex = 0;
+  String? _autoLoadedKey;
   Json? recommendations;
   String? error;
+  final TextEditingController _cravingCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _cravingCtrl.dispose();
+    super.dispose();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -28,6 +50,8 @@ class _EatPageState extends State<EatPage> {
     if (revision != seenRevision) {
       recommendations = null;
       error = null;
+      _featuredIndex = 0;
+      _autoLoadedKey = null;
       seenRevision = revision;
     }
   }
@@ -38,12 +62,19 @@ class _EatPageState extends State<EatPage> {
       app.api.get('/profile'),
     ]);
     if (!scenarioTouched) {
-      scenario = data[1].obj('dining').s('preferred_scenario');
+      final preferred = data[1].obj('dining').s('preferred_scenario');
+      if (scenarioNames.containsKey(preferred)) {
+        scenario = preferred;
+      }
     }
     return data;
   }
 
-  Future<void> recommend({bool shuffle = false, String? avoid}) async {
+  Future<void> recommend({
+    bool shuffle = false,
+    String? avoid,
+    bool showBlindBox = false,
+  }) async {
     final app = AppScope.of(context);
     if (pageDay != today()) {
       setState(() {
@@ -66,11 +97,14 @@ class _EatPageState extends State<EatPage> {
       });
       validateRecommendationEvidence(data.rows('items'));
       if (!mounted) return;
-      setState(() => recommendations = data);
+      setState(() {
+        recommendations = data;
+        _featuredIndex = 0;
+      });
       final snapshot = object(
         jsonDecode(data.obj('session').s('context_snapshot_json')),
       );
-      if (shuffle && data.rows('items').isNotEmpty) {
+      if (showBlindBox && shuffle && data.rows('items').isNotEmpty) {
         await showDialog(
           context: context,
           builder: (c) => BlindBoxDialog(
@@ -86,204 +120,486 @@ class _EatPageState extends State<EatPage> {
     }
   }
 
+  Future<void> _pickMeal(BuildContext context) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: P.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (c) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Text(
+                '选择餐次',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final entry in mealNames.entries)
+              ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                title: Text(
+                  entry.value,
+                  style: TextStyle(
+                    fontWeight: meal == entry.key
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: meal == entry.key ? P.blue : P.ink,
+                  ),
+                ),
+                trailing: meal == entry.key
+                    ? const Icon(Icons.check_rounded, color: P.blue)
+                    : null,
+                onTap: () => Navigator.pop(c, entry.key),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && picked != meal && mounted) {
+      setState(() {
+        meal = picked;
+        recommendations = null;
+        _featuredIndex = 0;
+      });
+      await recommend();
+    }
+  }
+
+  void _scheduleAutoLoad(bool hasTarget) {
+    if (!hasTarget || busy || recommendations != null || error != null) return;
+    final key = '$seenRevision|$pageDay|$meal|$scenario';
+    if (_autoLoadedKey == key) return;
+    _autoLoadedKey = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && recommendations == null && !busy && error == null) {
+        recommend();
+      }
+    });
+  }
+
+  Future<void> _openCravingChat(BuildContext context, [String? preset]) async {
+    final text = (preset ?? _cravingCtrl.text).trim();
+    if (preset == null && text.isNotEmpty) {
+      _cravingCtrl.clear();
+    }
+    await runTask(
+      context,
+      () => openChat(context, initialPrompt: text.isEmpty ? null : text),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
-    return Stack(
-      children: [
-        RemoteData<List<Json>>(
-          key: ValueKey('${app.api.baseUrl}|${today()}'),
-          revision: app.revision,
-          load: () => loadBudget(app),
-          builder: (data) => PageBody(
-            refresh: () async => app.refresh(),
-            children: [
-              title('吃什么', subtitle: '营养预算与智能餐食顾问'),
+    return RemoteData<List<Json>>(
+      key: ValueKey('${app.api.baseUrl}|${today()}'),
+      revision: app.revision,
+      load: () => loadBudget(app),
+      builder: (data) {
+        final summary = data[0];
+        final hasTarget = summary['has_target'] == true;
+        final remaining = summary.obj('energy')['remaining_kcal'];
+        final proteinNow = summary.obj('macros')['protein_g'];
+        final proteinTarget = summary.obj('target')['protein_g'];
+        _scheduleAutoLoad(hasTarget);
+
+        final items = recommendations?.rows('items') ?? const <Json>[];
+        final activeIdx = items.isEmpty
+            ? 0
+            : _featuredIndex.clamp(0, items.length - 1);
+        final featured = items.isEmpty ? null : items[activeIdx];
+        final mealLabel = mealNames[meal] ?? '本餐';
+
+        return PageBody(
+          refresh: () async {
+            _autoLoadedKey = null;
+            app.refresh();
+          },
+          children: [
+            title(
+              '吃什么',
+              subtitle: hasTarget
+                  ? '$mealLabel灵感 · 还可摄入 ${display(remaining)} 千卡 · 蛋白 ${display(proteinNow, 1)}/${display(proteinTarget)}g'
+                  : '$mealLabel灵感 · 个性化餐食与 AI 顾问',
+              trailing: hasTarget
+                  ? pill(
+                      '换一批',
+                      color: P.blue,
+                      onTap: busy
+                          ? null
+                          : () => recommend(
+                              shuffle: true,
+                              avoid: featured?.s('candidate_ref_id'),
+                              showBlindBox: true,
+                            ),
+                    )
+                  : null,
+            ),
+            // Zero-form horizontal meal & scenario pills (Candidate 1)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  GestureDetector(
+                    onTap: busy ? null : () => _pickMeal(context),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: P.surface,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: P.line, width: 0.8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            mealLabel,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: P.ink,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 16,
+                            color: P.secondary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  for (final entry in scenarioNames.entries) ...[
+                    GestureDetector(
+                      onTap: busy
+                          ? null
+                          : () {
+                              if (scenario == entry.key &&
+                                  recommendations != null) {
+                                return;
+                              }
+                              setState(() {
+                                scenarioTouched = true;
+                                scenario = entry.key;
+                                recommendations = null;
+                                _featuredIndex = 0;
+                              });
+                              if (hasTarget) recommend();
+                            },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        margin: const EdgeInsets.only(right: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scenario == entry.key ? P.ink : P.surface,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          entry.value,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: scenario == entry.key
+                                ? Colors.white
+                                : P.secondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (busy && featured == null)
+              Panel(
+                padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 16),
+                child: Column(
+                  children: [
+                    const CircularProgressIndicator(color: P.blue, strokeWidth: 2.5),
+                    const SizedBox(height: 12),
+                    note('正在结合今日剩余预算与忌口挑选$mealLabel方案…'),
+                  ],
+                ),
+              ),
+            if (error != null)
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Text(
+                      error!,
+                      style: const TextStyle(color: P.red, fontSize: 13.5),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
                       children: [
-                        const Icon(Icons.eco_rounded, size: 16, color: P.green),
-                        const SizedBox(width: 5),
-                        const Expanded(
-                          child: Text(
-                            '今日剩余营养预算',
-                            style: TextStyle(
-                              color: P.green,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
+                        if (error!.contains('个人页') || error!.contains('适用范围'))
+                          OutlinedButton(
+                            onPressed: () => app.navigate(4),
+                            child: const Text('前往「浏览」完善目标设置'),
                           ),
-                        ),
-                        Text(
-                          goalNames[data[1].obj('goal').s('goal_type')] ??
-                              '未设目标',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: P.secondary,
-                          ),
+                        OutlinedButton(
+                          onPressed: busy ? null : () => recommend(),
+                          child: const Text('重试'),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
+                  ],
+                ),
+              ),
+            if (!hasTarget && error == null)
+              Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
                       children: [
+                        Icon(Icons.eco_rounded, size: 16, color: P.green),
+                        SizedBox(width: 6),
                         Text(
-                          data[0]['has_target'] == true
-                              ? display(data[0].obj('energy')['remaining_kcal'])
-                              : '--',
-                          style: const TextStyle(
-                            color: P.ink,
-                            fontSize: 34,
+                          '先设定你的营养目标',
+                          style: TextStyle(
+                            fontSize: 15,
                             fontWeight: FontWeight.w700,
-                            letterSpacing: -0.6,
-                            fontFeatures: [FontFeature.tabularFigures()],
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        const Text(
-                          '千卡',
-                          style: TextStyle(fontSize: 14, color: P.secondary),
                         ),
                       ],
                     ),
                     const SizedBox(height: 6),
-                    note(
-                      '蛋白质目标 ${display(data[0].obj('target')['protein_g'])}g · 已摄入 ${display(data[0].obj('macros')['protein_g'], 1)}g',
+                    note('完成身体资料与阶段目标后，打开「吃什么」即可自动为你匹配当前餐次的安全方案。'),
+                    const SizedBox(height: 10),
+                    FilledButton(
+                      onPressed: () => app.navigate(4),
+                      child: const Text('前往「浏览」完善目标'),
                     ),
                   ],
                 ),
               ),
+            if (featured != null) ...[
+              RecommendationCard(
+                key: ValueKey('${featured['id']}|$activeIdx'),
+                item: featured,
+                day: pageDay,
+                mealLabel: mealLabel,
+                sourceNote:
+                    recommendations!.obj('session')['constraint_version'] ==
+                            'agent-v1'
+                        ? 'AI 解释 · 规则安全排序'
+                        : '安全首选',
+                reload: () => recommend(),
+                onNext: busy
+                    ? null
+                    : () {
+                        if (items.length > 1) {
+                          setState(
+                            () => _featuredIndex =
+                                (activeIdx + 1) % items.length,
+                          );
+                        } else {
+                          recommend(
+                            shuffle: true,
+                            avoid: featured.s('candidate_ref_id'),
+                          );
+                        }
+                      },
+              ),
+              if (items.length > 1) ...[
+                section('更多备选'),
+                SizedBox(
+                  height: 112,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 10),
+                    itemBuilder: (_, idx) {
+                      final alt = items[idx];
+                      final selected = idx == activeIdx;
+                      final n = alt.obj('nutrition');
+                      final mins = alt.n('prep_minutes') + alt.n('cook_minutes');
+                      return GestureDetector(
+                        onTap: () => setState(() => _featuredIndex = idx),
+                        child: Container(
+                          width: 204,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: P.surface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: selected
+                                ? Border.all(color: P.blue, width: 1.5)
+                                : null,
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '匹配 ${display(alt['score'])} 分 · ${display(mins)} 分钟',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: selected ? P.blue : P.green,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Text(
+                                alt.s('title'),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.25,
+                                ),
+                              ),
+                              Text(
+                                '${display(n.n('kcal'))} 千卡 · 蛋白 ${display(n.n('protein_g'), 0)}g',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: P.secondary,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+            ] else if (recommendations != null && !busy)
               Panel(
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            initialValue: meal,
-                            decoration: const InputDecoration(labelText: '餐次'),
-                            items: mealNames.entries
-                                .map(
-                                  (e) => DropdownMenuItem(
-                                    value: e.key,
-                                    child: Text(e.value),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: busy
-                                ? null
-                                : (v) => setState(() {
-                                    meal = v!;
-                                    recommendations = null;
-                                  }),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            key: ValueKey('scenario-$scenario'),
-                            initialValue: scenario,
-                            decoration: const InputDecoration(
-                              labelText: '用餐场景',
-                            ),
-                            items: scenarioNames.entries
-                                .map(
-                                  (e) => DropdownMenuItem(
-                                    value: e.key,
-                                    child: Text(e.value),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: busy
-                                ? null
-                                : (v) => setState(() {
-                                    scenarioTouched = true;
-                                    scenario = v!;
-                                    recommendations = null;
-                                  }),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    action(
-                      busy ? '正在计算推荐…' : '生成我的推荐',
-                      busy ? null : recommend,
-                    ),
-                    const SizedBox(height: 9),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: busy
-                            ? null
-                            : () => recommend(
-                                shuffle: true,
-                                avoid: recommendations
-                                    ?.rows('items')
-                                    .firstOrNull?['candidate_ref_id'],
-                              ),
-                        icon: const Icon(Icons.casino_outlined),
-                        label: const Text('盲盒转盘 · 帮我随机选'),
-                      ),
+                    note('当前限制条件下没有匹配的安全候选，可切换其他场景或直接询问 AI 饮食顾问。'),
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: () => recommend(shuffle: true),
+                      child: const Text('换一组试试'),
                     ),
                   ],
                 ),
               ),
-              banner(
-                'AI 饮食顾问',
-                '多轮聊清需求，确认后再加入饮食计划',
-                Icons.forum_outlined,
-                () => runTask(context, () => openChat(context)),
-              ),
-              if (busy) const LinearProgressIndicator(color: P.green),
-              if (error != null)
-                Panel(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            // Candidate 1 Inline Natural Language AI Craving Bar
+            Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
                     children: [
-                      Text(error!, style: const TextStyle(color: P.red)),
-                      if (error!.contains('个人页') || error!.contains('适用范围')) ...[
-                        const SizedBox(height: 8),
-                        OutlinedButton(
-                          onPressed: () => app.navigate(4),
-                          child: const Text('前往「我的」完善目标设置'),
+                      Icon(Icons.auto_awesome_rounded, size: 16, color: P.blue),
+                      SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '想吃点别的？直接告诉 AI 饮食顾问',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: P.blue,
+                          ),
                         ),
-                      ],
+                      ),
                     ],
                   ),
-                ),
-              section('适合你的方案'),
-              if (recommendations == null && !busy)
-                Panel(child: note('选择餐次与场景，生成个性化推荐。偏好和过敏限制可在「我的」中修改。')),
-              if (recommendations != null) ...[
-                note(
-                  recommendations!.obj('session')['constraint_version'] ==
-                          'agent-v1'
-                      ? '联网 Agent 解释 · 服务器按规则排序'
-                      : '本地规则推荐 · 来源由云端服务提供',
-                ),
-                if (recommendations!.rows('items').isEmpty)
-                  Panel(child: note('当前限制条件下没有匹配的安全候选，请调整偏好或手工记录。')),
-                for (final item in recommendations!.rows('items'))
-                  RecommendationCard(
-                    key: ValueKey(item['id']),
-                    item: item,
-                    day: pageDay,
-                    reload: () => recommend(),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _cravingCtrl,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: (_) => _openCravingChat(context),
+                          decoration: const InputDecoration(
+                            hintText: '例如：下班累了想喝热汤，20 分钟搞定',
+                            hintStyle: TextStyle(fontSize: 13, color: P.muted),
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Material(
+                        color: P.blue,
+                        shape: const CircleBorder(),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () => _openCravingChat(context),
+                          child: const SizedBox(
+                            width: 40,
+                            height: 40,
+                            child: Icon(
+                              Icons.arrow_upward_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-              ],
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
-      ],
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final q in _quickCravings)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ActionChip(
+                              label: Text(
+                                q,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: P.ink,
+                                ),
+                              ),
+                              backgroundColor: P.background,
+                              side: BorderSide.none,
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () => _openCravingChat(context, q),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+        );
+      },
     );
   }
 }
@@ -291,12 +607,18 @@ class _EatPageState extends State<EatPage> {
 class RecommendationCard extends StatefulWidget {
   final Json item;
   final String day;
+  final String mealLabel;
+  final String sourceNote;
   final Future<void> Function() reload;
+  final VoidCallback? onNext;
   const RecommendationCard({
     super.key,
     required this.item,
     required this.day,
+    this.mealLabel = '今日',
+    this.sourceNote = '安全首选',
     required this.reload,
+    this.onNext,
   });
   @override
   State<RecommendationCard> createState() => _RecommendationCardState();
@@ -310,47 +632,212 @@ class _RecommendationCardState extends State<RecommendationCard> {
     final app = AppScope.of(context),
         item = widget.item,
         n = item.obj('nutrition');
+    final kcal = n.n('kcal') * servings;
+    final p = n.n('protein_g') * servings;
+    final c = n.n('carb_g') * servings;
+    final f = n.n('fat_g') * servings;
+    final macroKcal = (p * 4 + c * 4 + f * 9);
+    final pFlex = macroKcal > 0 ? ((p * 4 / macroKcal) * 100).round().clamp(1, 98) : 34;
+    final cFlex = macroKcal > 0 ? ((c * 4 / macroKcal) * 100).round().clamp(1, 98) : 33;
+    final fFlex = macroKcal > 0 ? ((f * 9 / macroKcal) * 100).round().clamp(1, 98) : 33;
+    final mins = item.n('prep_minutes') + item.n('cook_minutes');
+
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          section(
-            item.s('title'),
-            trailing: pill('匹配 ${display(item['score'])} 分'),
+          Row(
+            children: [
+              const Icon(Icons.eco_rounded, size: 15, color: P.green),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  '${widget.sourceNote} · 匹配 ${display(item['score'])} 分',
+                  style: const TextStyle(
+                    color: P.green,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const Icon(Icons.schedule_rounded, size: 14, color: P.muted),
+              const SizedBox(width: 3),
+              Text(
+                '${display(mins)} 分钟${item['estimated_cost_cny'] == null ? '' : ' · ¥${display(item.n('estimated_cost_cny') * servings, 0)}'}',
+                style: const TextStyle(fontSize: 12, color: P.secondary),
+              ),
+            ],
           ),
-          note(
-            '${item['estimated_cost_cny'] == null ? '价格未知' : '约 ¥${display(item.n('estimated_cost_cny') * servings, 1)}'} · ${display(item.n('prep_minutes') + item.n('cook_minutes'))} 分钟',
-          ),
-          const SizedBox(height: 5),
+          const SizedBox(height: 10),
           Text(
-            '${display(n.n('kcal') * servings)} kcal',
+            item.s('title'),
             style: const TextStyle(
-              fontSize: 25,
-              fontWeight: FontWeight.w800,
-              color: P.deepGreen,
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+              color: P.ink,
+              height: 1.25,
+              letterSpacing: -0.3,
             ),
           ),
-          note(
-            '碳水 ${display(n.n('carb_g') * servings, 1)}g · 蛋白 ${display(n.n('protein_g') * servings, 1)}g · 脂肪 ${display(n.n('fat_g') * servings, 1)}g',
-            color: P.blue,
+          if ((item['reasons'] as List? ?? []).isNotEmpty) ...[
+            const SizedBox(height: 4),
+            note((item['reasons'] as List).first.toString()),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                display(kcal),
+                style: const TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.w700,
+                  color: P.ink,
+                  letterSpacing: -0.6,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 4),
+              const Text(
+                '千卡',
+                style: TextStyle(fontSize: 13.5, color: P.secondary),
+              ),
+              const Spacer(),
+              // Compact segmented servings switcher (no clunky dropdown!)
+              Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  color: P.background,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final s in [0.5, 1.0, 1.5, 2.0])
+                      GestureDetector(
+                        onTap: busy ? null : () => setState(() => servings = s),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: servings == s ? P.surface : Colors.transparent,
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: Text(
+                            s == s.roundToDouble() ? '${s.round()}份' : '$s份',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: servings == s
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: servings == s ? P.ink : P.secondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          DropdownButtonFormField<double>(
-            isExpanded: true,
-            initialValue: servings,
-            decoration: const InputDecoration(labelText: '份量'),
-            items: [0.5, 1.0, 1.5, 2.0]
-                .map((v) => DropdownMenuItem(value: v, child: Text('$v 份')))
-                .toList(),
-            onChanged: busy ? null : (v) => setState(() => servings = v!),
+          const SizedBox(height: 10),
+          // 3-color macro proportion bar
+          ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: SizedBox(
+              height: 6,
+              child: Row(
+                children: [
+                  Expanded(flex: pFlex, child: Container(color: P.cyan)),
+                  const SizedBox(width: 2),
+                  Expanded(flex: cFlex, child: Container(color: P.carb)),
+                  const SizedBox(width: 2),
+                  Expanded(flex: fFlex, child: Container(color: P.yellow)),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 9),
-          for (final text in (item['reasons'] as List?) ?? [])
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '蛋白 ${display(p, 1)}g',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: P.secondary,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              Text(
+                '碳水 ${display(c, 1)}g',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: P.secondary,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              Text(
+                '脂肪 ${display(f, 1)}g',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: P.secondary,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          for (final text in ((item['reasons'] as List?) ?? []).skip(1))
             note(text.toString()),
           for (final text in (item['modifications'] as List?) ?? [])
             note('建议：$text'),
           RecommendationEvidence(item: item),
-          Wrap(
-            spacing: 8,
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Divider(height: 0.5, color: P.line),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          if (widget.day != today()) {
+                            message(context, '日期已变化，请重新生成今天的推荐');
+                            return;
+                          }
+                          setState(() => busy = true);
+                          await runTask(context, () async {
+                            await app.api.post(
+                              '/recommendations/${item['id']}/accept',
+                              {'servings': servings},
+                            );
+                            app.navigate(0);
+                            if (context.mounted) {
+                              message(context, '已加入计划，实际食用后请确认吃过');
+                            }
+                          });
+                          if (mounted) setState(() => busy = false);
+                        },
+                  child: Text(busy ? '正在加入…' : '加入${widget.mealLabel}计划'),
+                ),
+              ),
+              if (widget.onNext != null) ...[
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: busy ? null : widget.onNext,
+                  child: const Text('换一道'),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               TextButton.icon(
                 onPressed: () => runTask(
@@ -361,40 +848,20 @@ class _RecommendationCardState extends State<RecommendationCard> {
                     servings,
                   ),
                 ),
-                icon: const Icon(Icons.menu_book_outlined, size: 17),
+                icon: const Icon(Icons.menu_book_outlined, size: 16),
                 label: const Text('菜谱与食材'),
               ),
               TextButton.icon(
                 onPressed: () => feedbackSheet(context, item, widget.reload),
-                icon: const Icon(Icons.tune, size: 17),
+                icon: const Icon(Icons.tune_rounded, size: 16),
                 label: Text(
                   item['feedback_type'] == null
-                      ? '调整推荐'
+                      ? '调整偏好'
                       : '已反馈 ${item['feedback_type']}',
+                  style: const TextStyle(color: P.secondary),
                 ),
               ),
             ],
-          ),
-          action(
-            busy ? '正在加入…' : '加入今日饮食计划',
-            busy
-                ? null
-                : () async {
-                    if (widget.day != today()) {
-                      message(context, '日期已变化，请重新生成今天的推荐');
-                      return;
-                    }
-                    setState(() => busy = true);
-                    await runTask(context, () async {
-                      await app.api.post(
-                        '/recommendations/${item['id']}/accept',
-                        {'servings': servings},
-                      );
-                      app.navigate(0);
-                      if (context.mounted) message(context, '已加入计划，实际食用后请确认吃过');
-                    });
-                    if (mounted) setState(() => busy = false);
-                  },
           ),
         ],
       ),
