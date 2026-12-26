@@ -141,8 +141,17 @@ def create_scan(data: dict, idempotency_key: str | None = None, *, operation: Ag
         current = get_scan(ident)
         return {"id": current["id"], "status": current["status"], "result": current["result"]}
     if status == "FAILED":
-        raise ApiError(error_code or "AGENT_UNAVAILABLE", "识别未完成，请重试或手工记录",
-                       504 if error_code == 'AGENT_TIMEOUT' else 503) from failure
+        detail = (
+            failure.message
+            if isinstance(failure, ApiError) and failure.message
+            else "识别未完成，请重试或手工记录"
+        )
+        http_status = (
+            failure.status
+            if isinstance(failure, ApiError) and failure.status in (403, 429, 502, 503, 504)
+            else (504 if error_code == "AGENT_TIMEOUT" else 503)
+        )
+        raise ApiError(error_code or "AGENT_UNAVAILABLE", detail, http_status) from failure
     return {"id": ident, "status": status, "result": result}
 
 

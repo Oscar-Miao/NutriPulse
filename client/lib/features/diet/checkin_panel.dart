@@ -14,14 +14,35 @@ class CheckinPanel extends StatefulWidget {
 
 class _CheckinPanelState extends State<CheckinPanel> {
   static const _quickTags = ['熬夜', '加班', '膝盖不适', '肩颈酸痛', '下雨', '没空做饭'];
+  static const _cities = <String, (double, double)>{
+    '深圳': (22.54, 114.06),
+    '北京': (39.90, 116.41),
+    '上海': (31.23, 121.47),
+    '广州': (23.13, 113.26),
+    '杭州': (30.27, 120.15),
+    '成都': (30.57, 104.07),
+    '南京': (32.06, 118.80),
+    '武汉': (30.59, 114.31),
+    '西安': (34.34, 108.94),
+  };
 
   int _seenRevision = -1;
   Json? _checkin;
+  String? _selectedCity;
   int _selectedEnergy = 2;
   final Set<String> _selectedTags = {};
   bool _saving = false;
   bool _syncingSteps = false;
   bool _loaded = false;
+
+  Future<void> _loadSavedCity(AppController app) async {
+    try {
+      final savedCity = await app.device.read('weather_city');
+      if (mounted && savedCity != null && _cities.containsKey(savedCity)) {
+        setState(() => _selectedCity = savedCity);
+      }
+    } catch (_) {}
+  }
 
   Future<void> _load(AppController app) async {
     try {
@@ -44,9 +65,54 @@ class _CheckinPanelState extends State<CheckinPanel> {
           _checkin = null;
         }
       });
+      _loadSavedCity(app);
     } catch (_) {
       if (mounted) setState(() => _loaded = false);
     }
+  }
+
+  Future<void> _pickCity(BuildContext context, AppController app) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: P.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (c) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Text(
+                '选择天气定位城市',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+            ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final city in _cities.keys)
+                  ChoiceChip(
+                    label: Text(city),
+                    selected: (_selectedCity ?? _checkin?.obj('weather').s('city')) == city,
+                    onSelected: (_) => Navigator.pop(c, city),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !mounted || !context.mounted) return;
+    await app.device.write('weather_city', picked);
+    setState(() => _selectedCity = picked);
+    if (!context.mounted) return;
+    await _submit(context, app, _selectedEnergy);
   }
 
   Future<void> _submit(BuildContext context, AppController app, int energy) async {
@@ -55,10 +121,17 @@ class _CheckinPanelState extends State<CheckinPanel> {
       _saving = true;
     });
     try {
+      final city = _selectedCity;
+      final coords = city != null ? _cities[city] : null;
       final res = await app.api.post('/checkins/today', {
         'energy_level': energy,
         'tags': _selectedTags.toList(),
         'fetch_weather': true,
+        if (city != null && coords != null) ...{
+          'city': city,
+          'lat': coords.$1,
+          'lon': coords.$2,
+        },
       });
       if (!context.mounted) return;
       setState(() {
@@ -120,6 +193,8 @@ class _CheckinPanelState extends State<CheckinPanel> {
               const Expanded(
                 child: Text(
                   '1 秒状态感知',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 13.5,
@@ -128,17 +203,57 @@ class _CheckinPanelState extends State<CheckinPanel> {
                 ),
               ),
               if (hasWeather) ...[
-                const Icon(
-                  Icons.cloud_outlined,
-                  size: 14,
-                  color: P.secondary,
+                Flexible(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: _saving ? null : () => _pickCity(context, app),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.location_on_outlined,
+                            size: 13,
+                            color: P.secondary,
+                          ),
+                          const SizedBox(width: 2),
+                          Flexible(
+                            child: Text(
+                              '${weather.s('city')} ${weather.s('condition')} ${weather['temperature_c']}°',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: P.secondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
-                const SizedBox(width: 4),
-                Text(
-                  '${weather.s('city')} ${weather.s('condition')} ${weather['temperature_c']}°',
-                  style: const TextStyle(fontSize: 12, color: P.secondary),
+                const SizedBox(width: 6),
+              ] else ...[
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: _saving ? null : () => _pickCity(context, app),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      _selectedCity ?? '选城市',
+                      style: const TextStyle(fontSize: 12, color: P.secondary),
+                    ),
+                  ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
               ],
               InkWell(
                 borderRadius: BorderRadius.circular(8),

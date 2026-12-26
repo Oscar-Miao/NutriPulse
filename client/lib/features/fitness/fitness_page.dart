@@ -309,8 +309,22 @@ class _FitnessPageState extends State<FitnessPage> {
                   children: [
                     section(plan.s('name')),
                     TrainingSnapshot(plan: plan),
-                    note(
-                      '第 ${plan.obj('progress')['current_week']} 周 · 完整完成 ${plan.obj('progress')['completed']} / ${plan.obj('progress')['total']} · 部分完成 ${plan.obj('progress')['partial']}',
+                    Builder(
+                      builder: (_) {
+                        final weekSessions = plan.rows('week_sessions');
+                        final weekCompleted = weekSessions
+                            .where((s) => s['status'] == 'COMPLETED')
+                            .length;
+                        final weekPartial = weekSessions
+                            .where((s) => s['status'] == 'PARTIAL')
+                            .length;
+                        final progress = plan.obj('progress');
+                        return note(
+                          '第 ${progress['current_week']} 周：本周完成 $weekCompleted / ${weekSessions.length}'
+                          '${weekPartial > 0 ? '（部分完成 $weekPartial）' : ''}'
+                          ' · 全计划累计 ${progress['completed']} / ${progress['total']}',
+                        );
+                      },
                     ),
                     for (final s in plan.rows('week_sessions'))
                       ListTile(
@@ -516,6 +530,7 @@ Future<void> estimateSheet(BuildContext context) async {
       }
     },
     button: '计算消耗',
+    busyButton: '正在计算…',
   );
 }
 
@@ -574,6 +589,8 @@ Future<void> cardioSheet(BuildContext context, {Json? session}) async {
   );
   if (ok && context.mounted && saved != null) {
     await runTask(context, () => recoverySheet(context, saved!.s('id')));
+  } else if (context.mounted && pending != null) {
+    app.refresh();
   }
 }
 

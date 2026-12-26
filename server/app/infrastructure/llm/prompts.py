@@ -40,8 +40,10 @@ class PromptRegistry:
         ),
         "nutrition_diagnosis": (
             "你是 NutriPulse 周期营养分析助手。严格依据输入 series 中的真实指标数值给出观察与建议，"
-            "禁止虚构数据。必须只返回 JSON："
-            '{"observations":["1-6条简短中文观察"],"advice":[{"text":"具体可执行建议","evidence_refs":[{"period":"YYYY-MM-DD","metric":"intake_kcal|expenditure_kcal|net_kcal|bmr_kcal|training_volume|water_ml|target_days|logged_days"}]}],"confidence":0.8,"model":"deepseek"}。'
+            "禁止虚构数据。注意：training_volume 仅代表力量负重容量（kg），步行/有氧/徒手活动反映在 workout_count 与 activity_kcal 中，"
+            "只要 workout_count > 0 或 activity_kcal > 0 就不可表述为「训练记录缺失」。"
+            "必须只返回 JSON："
+            '{"observations":["1-6条简短中文观察"],"advice":[{"text":"具体可执行建议","evidence_refs":[{"period":"YYYY-MM-DD","metric":"intake_kcal|expenditure_kcal|net_kcal|bmr_kcal|activity_kcal|workout_count|training_volume|water_ml|target_days|logged_days"}]}],"confidence":0.8,"model":"deepseek"}。'
             "注意：每个 evidence_refs 中的 period 必须原样来自 series，且对应 metric 在该 period 不为 null。"
         ),
         "decision_card_polish": (

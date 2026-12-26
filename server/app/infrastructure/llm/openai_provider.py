@@ -205,6 +205,12 @@ class OpenAICompatibleProvider(ModelProvider):
             used_fallback = True
             fallback_body = {k: v for k, v in request_body.items() if k != "response_format"}
             status, raw = self._post_chat(url, api_key, fallback_body, eff_timeout, operation)
+            if status == 400 and agent_type == "food_vision":
+                raise ApiError(
+                    "VLM_NOT_SUPPORTED",
+                    "当前云端模型不支持图片多模态识别（请配置视觉模型 VLM），暂可改为手工记餐",
+                    503,
+                )
 
         try:
             result = _extract_from_response(status, raw)

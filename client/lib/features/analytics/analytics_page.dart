@@ -295,7 +295,11 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                       legend('右轴 容量 kg', P.red),
                     ],
                   ),
-                  note('缺失测量保留断点，不把无测量当作 0。'),
+                  note(
+                    data[2].rows('series').any((p) => p['body_fat_pct'] != null)
+                        ? '缺失测量保留断点，不把无测量当作 0。'
+                        : '本期暂无体脂测量（红线为周力量训练容量 kg）；缺失测量保留断点，不把无测量当作 0。',
+                  ),
                   section(
                     '体重趋势',
                     trailing: pill(
@@ -415,12 +419,16 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                 )) {
                   return;
                 }
+                final filename = 'NutriPulse-$period-${range.end}.pdf';
                 final bytes = await app.api.report(period, range.end);
-                await app.device.saveFile(
-                  'NutriPulse-$period-${range.end}.pdf',
+                final saved = await app.device.saveFile(
+                  filename,
                   bytes,
                   'application/pdf',
                 );
+                if (saved && context.mounted) {
+                  message(context, 'PDF 报告已保存：$filename');
+                }
               }),
               color: P.cyan,
             ),

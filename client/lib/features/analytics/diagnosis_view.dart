@@ -36,7 +36,7 @@ class DiagnosisView extends StatelessWidget {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    '${ref['period']} · ${metricLabels[ref['metric']] ?? ref['metric']}：${display(ref['value'], 1)}',
+                    '${ref['period']} · ${metricLabels[ref['metric']] ?? ref['metric']}：${display(ref['value'], _integerMetrics.contains(ref['metric']) ? 0 : 1)}',
                   ),
                 ),
               const SizedBox(height: 8),
@@ -59,12 +59,23 @@ class DiagnosisView extends StatelessWidget {
   );
 }
 
+const _integerMetrics = {
+  'target_days',
+  'logged_days',
+  'completed_target_days',
+  'workout_count',
+  'water_ml',
+  'water_target_ml',
+};
+
 const metricLabels = {
   'intake_kcal': '摄入 kcal',
   'expenditure_kcal': '总消耗 kcal',
   'net_kcal': '净差 kcal',
   'bmr_kcal': '基础代谢 kcal',
-  'training_volume': '训练容量 kg',
+  'activity_kcal': '活动消耗 kcal',
+  'workout_count': '运动次数',
+  'training_volume': '力量容量 kg',
   'water_ml': '饮水 ml',
   'water_target_ml': '饮水目标 ml',
   'protein_g': '蛋白质 g',

@@ -320,9 +320,40 @@ class _GoalPageState extends State<GoalPage> {
                       TextFormField(
                         controller: targetDate,
                         enabled: !busy,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: '目标日期（可不填）',
                           hintText: 'YYYY-MM-DD',
+                          suffixIcon: IconButton(
+                            tooltip: '选择目标日期',
+                            onPressed: busy
+                                ? null
+                                : () async {
+                                    final now = userToday();
+                                    final parsed = DateTime.tryParse(
+                                      targetDate.text.trim(),
+                                    );
+                                    var initial =
+                                        parsed ??
+                                        now.add(const Duration(days: 60));
+                                    if (initial.isBefore(now)) initial = now;
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: initial,
+                                      firstDate: now,
+                                      lastDate: DateTime(2100),
+                                    );
+                                    if (picked != null && mounted) {
+                                      setState(() {
+                                        targetDate.text = dayString(picked);
+                                        proposal = null;
+                                      });
+                                    }
+                                  },
+                            icon: const Icon(
+                              Icons.calendar_today_outlined,
+                              size: 20,
+                            ),
+                          ),
                         ),
                         keyboardType: TextInputType.datetime,
                         validator: validateDate,

@@ -234,6 +234,7 @@ def _series_day_records(start: str, end: str) -> dict[str, dict]:
     return {day: {"has_target": row["target_id"] is not None,
                   "target": {"bmr_kcal": row["bmr_kcal"]} if row["target_id"] else None,
                   "energy": {"intake_kcal": row["intake_kcal"],
+                             "activity_kcal": row["activity_kcal"],
                              "total_expenditure_kcal": row["expenditure_kcal"],
                              "net_kcal": row["net_kcal"]},
                   "macro_data": json.loads(row["macro_json"]),
@@ -265,6 +266,7 @@ def energy_series(start: str, end: str, granularity: str = "day") -> dict:
                                           "intake_kcal": 0.0,
                                           "expenditure_kcal": 0.0, "net_kcal": 0.0,
                                           "bmr_kcal": 0.0, "tdee_kcal": 0.0,
+                                          "activity_kcal": 0.0, "workout_count": 0,
                                           "training_volume": 0.0, "water_ml": 0})
         bucket["days"] += 1
         if (record["energy"]["intake_kcal"] > 0 or record["water_ml"] > 0 or record["workout_count"] > 0):
@@ -276,11 +278,14 @@ def energy_series(start: str, end: str, granularity: str = "day") -> dict:
             bucket["tdee_kcal"] += record["raw"]["tdee_kcal"]
             bucket["expenditure_kcal"] += record["raw"]["expenditure_kcal"]
             bucket["net_kcal"] += record["raw"]["net_kcal"]
+        bucket["activity_kcal"] += float(record["energy"].get("activity_kcal", 0.0))
+        bucket["workout_count"] += int(record["workout_count"])
         bucket["training_volume"] += record["raw"]["training_volume"]
         bucket["water_ml"] += record["water_ml"]
         cursor += timedelta(days=1)
     return {"start": start, "end": end, "granularity": granularity,
             "series": [{**v, "intake_kcal": round(v["intake_kcal"], 1),
+                        "activity_kcal": round(v["activity_kcal"], 1),
                         "expenditure_kcal": round(v["expenditure_kcal"], 1) if v["target_days"] else None,
                         "net_kcal": round(v["net_kcal"], 1) if v["target_days"] else None,
                         "bmr_kcal": round(v["bmr_kcal"], 1) if v["target_days"] else None,
@@ -507,12 +512,21 @@ def rule_diagnosis(start: str, end: str, allow_agent: bool = True) -> dict:
     if allow_agent and configured() and target_days:
         try:
             snapshot["body_composition"] = body_composition_series(start, end)["series"]
-            agent_input = {**snapshot, "instruction": "仅依据给定统计数据提出生活方式建议；不得给出医疗诊断、药物或极端热量限制。advice 每项须包含 text 和引用 series 中日期及指标的 evidence_refs。"}
+            agent_input = {
+                **snapshot,
+                "instruction": (
+                    "仅依据给定统计数据提出生活方式建议；不得给出医疗诊断、药物或极端热量限制。"
+                    "注意：series 中 training_volume 仅统计力量训练负重容量（kg），步行/有氧/徒手运动记录在 workout_count（运动次数）与 activity_kcal（活动消耗）中；"
+                    "当 workout_count > 0 或 activity_kcal > 0 时，绝不可表述为「训练记录缺失」或「没有运动」。"
+                    "advice 每项须包含 text 和引用 series 中日期及指标的 evidence_refs。"
+                ),
+            }
             output = invoke("nutrition_diagnosis", agent_input, timeout=15)
             candidate_observations = output.get("observations")
             candidate_advice = output.get("advice")
             point_by_period = {point["period"]: point for point in data["series"]}
             permitted_metrics = {"intake_kcal", "expenditure_kcal", "net_kcal", "bmr_kcal",
+                                 "activity_kcal", "workout_count",
                                  "training_volume", "water_ml", "target_days", "logged_days"}
             checked = []
             if isinstance(candidate_advice, list):
