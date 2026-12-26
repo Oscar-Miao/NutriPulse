@@ -11,6 +11,7 @@ import 'scan_page.dart';
 import 'photo_draft_panel.dart';
 import 'checkin_panel.dart';
 import 'decision_card_panel.dart';
+import '../profile/measurements_page.dart';
 
 class DietPage extends StatefulWidget {
   const DietPage({super.key});
@@ -277,6 +278,16 @@ class _DietPageState extends State<DietPage> {
               Icons.camera_alt_outlined,
               () => chooseScan(context, day),
               color: P.green,
+            ),
+            banner(
+              '体重与身体测量',
+              '快速记录今日体重、体脂与腰围，查看历史趋势',
+              Icons.monitor_weight_outlined,
+              () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const MeasurementsPage()),
+              ),
+              color: P.blue,
             ),
             PhotoDraftPanel(date: day),
             section(

@@ -6,6 +6,7 @@ import '../../ui/snapshot_data.dart';
 import 'charts.dart';
 import 'diagnosis_view.dart';
 import 'macro_percentages.dart';
+import '../profile/measurements_page.dart';
 
 class AnalyticsPage extends StatefulWidget {
   const AnalyticsPage({super.key});
@@ -295,7 +296,19 @@ class _AnalyticsPageState extends State<AnalyticsPage> {
                     ],
                   ),
                   note('缺失测量保留断点，不把无测量当作 0。'),
-                  section('体重趋势'),
+                  section(
+                    '体重趋势',
+                    trailing: pill(
+                      '记录体重',
+                      color: P.blue,
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const MeasurementsPage(),
+                        ),
+                      ),
+                    ),
+                  ),
                   SizedBox(
                     height: 155,
                     child: CustomPaint(
