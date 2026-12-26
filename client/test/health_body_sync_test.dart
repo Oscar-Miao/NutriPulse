@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nutripulse/core/api.dart';
 import 'package:nutripulse/core/data.dart';
 import 'package:nutripulse/core/health_body_sync.dart';
+import 'package:nutripulse/core/native_device.dart';
 import 'app_test.dart' show MemoryDevice;
 
 const connection = 'cccccccccccccccccccccccccccccccc';
@@ -371,6 +372,45 @@ void main() {
       );
       expect(device.values['pending_body_sync'], '{}');
       api.close();
+    },
+  );
+  test(
+    'NativeDevice.healthBodyPage deeply normalizes nested MethodChannel maps for cursor validation',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(NativeDevice.channel, (call) async {
+            if (call.method == 'healthBodyPage') {
+              return <Object?, Object?>{
+                'samples': <Object?>[
+                  <Object?, Object?>{
+                    'external_id': 'hc-weight-1',
+                    'sample_type': 'body_weight',
+                    'value': 70.5,
+                  },
+                ],
+                'after_cursor': <Object?, Object?>{
+                  'phase': 'CHANGES',
+                  'changes_token': 'tok-1',
+                  'page_token': null,
+                  'run_id': '11111111111111111111111111111111',
+                  'start_at': null,
+                  'end_at': '2026-12-26T15:00:00Z',
+                  'history_mode': 'all',
+                },
+                'complete': false,
+              };
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(NativeDevice.channel, null),
+      );
+      final page = await NativeDevice().healthBodyPage('body_weight', null);
+      expect(page['after_cursor'], isA<Json>());
+      expect((page['samples'] as List).first, isA<Json>());
+      expect(() => validateBodyCursor(page['after_cursor']), returnsNormally);
     },
   );
 }

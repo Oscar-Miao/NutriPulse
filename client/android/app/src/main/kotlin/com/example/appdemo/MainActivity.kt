@@ -124,7 +124,7 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "healthBodyPage" -> boundary(reply) {
                     val kind = call.argument<String>("recordType")!!
-                    val cursor = call.argument<Map<String, Any?>>("cursor")?.let { JSONObject(it) }
+                    val cursor = call.argument<Map<*, *>>("cursor")?.let { toJsonObject(it) }
                     jsonValue(withContext(Dispatchers.IO) { HealthBodySyncAdapter.read(this@MainActivity, kind, cursor) })
                 }
                 "healthBodyAccess" -> boundary(reply) {
@@ -225,6 +225,26 @@ class MainActivity : FlutterFragmentActivity() {
         val status = healthStatus(granted)
         val array = withContext(Dispatchers.IO) { HealthConnectAdapter.readRecentSamples(this@MainActivity, granted, UserCalendar.today()) }
         return status + mapOf("samples" to jsonValue(array), "energy_allowed" to granted.contains(HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)))
+    }
+    private fun toJsonObject(map: Map<*, *>): JSONObject {
+        val obj = JSONObject()
+        for ((k, v) in map) {
+            if (k is String) {
+                obj.put(k, when (v) {
+                    null -> JSONObject.NULL
+                    is Map<*, *> -> toJsonObject(v)
+                    is List<*> -> JSONArray(v.map { item ->
+                        when (item) {
+                            null -> JSONObject.NULL
+                            is Map<*, *> -> toJsonObject(item)
+                            else -> item
+                        }
+                    })
+                    else -> v
+                })
+            }
+        }
+        return obj
     }
     private fun jsonValue(value: Any?): Any? = when (value) {
         JSONObject.NULL, null -> null
