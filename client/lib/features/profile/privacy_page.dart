@@ -196,6 +196,27 @@ class _PrivacyPageState extends State<PrivacyPage> {
                   note(
                     'Agent 审计保留 ${saved!['audit_retention_days']} 天；诊断报告长期保留，可分类清空。',
                   ),
+                  if (sharing != (saved!['agent_sharing_enabled'] as bool) ||
+                      chatDays != (saved!['chat_retention_days'] as int) ||
+                      photoDays != (saved!['photo_retention_days'] as int))
+                    Container(
+                      margin: const EdgeInsets.only(top: 6, bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF6E3),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        !sharing && (saved!['agent_sharing_enabled'] as bool)
+                            ? '已切换为关闭联网 AI 共享（尚未生效），请点击下方「保存隐私设置」确认生效。'
+                            : '当前有未保存的隐私设置更改，请点击下方「保存隐私设置」使其生效。',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Color(0xFF92400E),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   action(busy ? '正在保存…' : '保存隐私设置', busy ? null : save),
                   TextButton(
                     onPressed: busy ? null : load,

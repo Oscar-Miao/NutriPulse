@@ -609,7 +609,14 @@ Future<void> editProfile(BuildContext context, Json data) async {
     '身体基础信息',
     [
       Field('display_name', '昵称', value: p['display_name'], required: true),
-      Field('birth_date', '出生日期 YYYY-MM-DD', value: p['birth_date']),
+      Field(
+        'birth_date',
+        '出生日期 YYYY-MM-DD',
+        value: p['birth_date'],
+        isDate: true,
+        firstDate: DateTime(1920),
+        lastDate: userToday(),
+      ),
       Field(
         'formula_sex',
         '代谢公式使用的性别',

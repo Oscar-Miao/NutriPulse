@@ -23,7 +23,11 @@ class _DietPreferencesPageState extends State<DietPreferencesPage> {
   Map<String, dynamic> flavorWeights = {};
   int flavorEpoch = 0;
   Map<String, String> allergies = {};
-  bool started = false, busy = false, confirming = false, conflict = false;
+  bool started = false,
+      busy = false,
+      submitting = false,
+      confirming = false,
+      conflict = false;
 
   @override
   void didChangeDependencies() {
@@ -269,7 +273,10 @@ class _DietPreferencesPageState extends State<DietPreferencesPage> {
         label: '确认保存',
       );
       if (!approved || !mounted) return;
-      setState(() => confirming = false);
+      setState(() {
+        confirming = false;
+        submitting = true;
+      });
       await app.api.put('/preferences', {
         ...body,
         'preview_fingerprint': proposal['input_fingerprint'],
@@ -291,6 +298,7 @@ class _DietPreferencesPageState extends State<DietPreferencesPage> {
       if (mounted) {
         setState(() {
           busy = false;
+          submitting = false;
           confirming = false;
         });
       }
@@ -299,7 +307,7 @@ class _DietPreferencesPageState extends State<DietPreferencesPage> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !busy,
+    canPop: !submitting,
     child: Scaffold(
       appBar: AppBar(title: const Text('饮食偏好与限制')),
       body: SingleChildScrollView(

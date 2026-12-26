@@ -511,6 +511,10 @@ class _DietPageState extends State<DietPage> {
         .where((m) => m['status'] == 'CONSUMED')
         .expand((m) => m.rows('items'))
         .fold<double>(0, (sum, i) => sum + i.n('kcal'));
+    final planned = meals
+        .where((m) => m['status'] == 'PLANNED')
+        .expand((m) => m.rows('items'))
+        .fold<double>(0, (sum, i) => sum + i.n('kcal'));
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -544,8 +548,18 @@ class _DietPageState extends State<DietPage> {
                 ),
               ),
               Text(
-                '${display(eaten)} kcal',
-                style: const TextStyle(fontSize: 12, color: P.muted),
+                eaten == 0 && planned > 0
+                    ? '计划 ${display(planned)} kcal'
+                    : planned > 0
+                    ? '${display(eaten)} +${display(planned)} kcal'
+                    : '${display(eaten)} kcal',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: eaten == 0 && planned > 0 ? P.blue : P.muted,
+                  fontWeight: eaten == 0 && planned > 0
+                      ? FontWeight.w600
+                      : FontWeight.normal,
+                ),
               ),
               IconButton(
                 tooltip: '添加$label',

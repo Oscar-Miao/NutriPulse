@@ -9,8 +9,9 @@ class Field {
   final String key, label;
   final dynamic value;
   final Map<String, String>? choices;
-  final bool numeric, integer, required, multiline, obscure;
+  final bool numeric, integer, required, multiline, obscure, isDate;
   final double? min, max;
+  final DateTime? firstDate, lastDate;
   const Field(
     this.key,
     this.label, {
@@ -21,8 +22,11 @@ class Field {
     this.required = false,
     this.multiline = false,
     this.obscure = false,
+    this.isDate = false,
     this.min,
     this.max,
+    this.firstDate,
+    this.lastDate,
   });
 }
 
@@ -33,6 +37,7 @@ Future<bool> editSheet(
   Future<void> Function(Json) save, {
   Widget? introduction,
   String button = '保存',
+  String busyButton = '正在保存…',
   bool freeze = false,
   Future<Json> Function()? reload,
   Future<bool> Function(Json)? confirmSave,
@@ -48,6 +53,7 @@ Future<bool> editSheet(
         save: save,
         introduction: introduction,
         button: button,
+        busyButton: busyButton,
         freeze: freeze,
         reload: reload,
         confirmSave: confirmSave,
@@ -56,7 +62,7 @@ Future<bool> editSheet(
     false;
 
 class EditorSheet extends StatefulWidget {
-  final String title, button;
+  final String title, button, busyButton;
   final List<Field> fields;
   final Future<void> Function(Json) save;
   final Widget? introduction;
@@ -69,6 +75,7 @@ class EditorSheet extends StatefulWidget {
     required this.fields,
     required this.save,
     required this.button,
+    this.busyButton = '正在保存…',
     this.introduction,
     this.freeze = false,
     this.reload,
@@ -244,7 +251,49 @@ class _EditorSheetState extends State<EditorSheet> {
                           readOnly: locked || busy,
                           minLines: f.multiline ? 2 : 1,
                           maxLines: f.multiline ? 4 : 1,
-                          decoration: InputDecoration(labelText: f.label),
+                          decoration: InputDecoration(
+                            labelText: f.label,
+                            suffixIcon: f.isDate
+                                ? IconButton(
+                                    tooltip: '选择日期',
+                                    onPressed: locked || busy
+                                        ? null
+                                        : () async {
+                                            final parsed = DateTime.tryParse(
+                                              controls[f.key]!.text.trim(),
+                                            );
+                                            final first =
+                                                f.firstDate ?? DateTime(1900);
+                                            final last =
+                                                f.lastDate ?? DateTime(2100);
+                                            final fallback = DateTime(2000, 1, 1);
+                                            var initial = parsed ?? fallback;
+                                            if (initial.isBefore(first)) {
+                                              initial = first;
+                                            }
+                                            if (initial.isAfter(last)) {
+                                              initial = last;
+                                            }
+                                            final picked = await showDatePicker(
+                                              context: context,
+                                              initialDate: initial,
+                                              firstDate: first,
+                                              lastDate: last,
+                                            );
+                                            if (picked != null && mounted) {
+                                              setState(() {
+                                                controls[f.key]!.text =
+                                                    dayString(picked);
+                                              });
+                                            }
+                                          },
+                                    icon: const Icon(
+                                      Icons.calendar_today_outlined,
+                                      size: 20,
+                                    ),
+                                  )
+                                : null,
+                          ),
                           keyboardType: f.numeric
                               ? const TextInputType.numberWithOptions(
                                   decimal: true,
@@ -283,7 +332,7 @@ class _EditorSheetState extends State<EditorSheet> {
               const SizedBox(height: 18),
               action(
                 busy
-                    ? '正在保存…'
+                    ? widget.busyButton
                     : error != null && locked
                     ? '使用原内容重试'
                     : widget.button,

@@ -9,6 +9,7 @@ import 'rest_timer.dart';
 import 'workout_request.dart';
 
 Future<void> strengthSheet(BuildContext context, {Json? session}) async {
+  final app = AppScope.of(context);
   final result = await showModalBottomSheet<Json>(
     context: context,
     isScrollControlled: true,
@@ -17,6 +18,8 @@ Future<void> strengthSheet(BuildContext context, {Json? session}) async {
   );
   if (result != null && context.mounted) {
     await runTask(context, () => recoverySheet(context, result.s('id')));
+  } else if (context.mounted) {
+    app.refresh();
   }
 }
 
@@ -100,7 +103,7 @@ class _StrengthEditorState extends State<StrengthEditor> {
   Future<void> save() async {
     if (!form.currentState!.validate()) return;
     if (!sets.any((s) => s.completed)) {
-      message(context, '请至少完成一组');
+      setState(() => error = '请至少勾选一组「本组已完成」后再保存');
       return;
     }
     final app = AppScope.of(context);
@@ -283,7 +286,13 @@ class _StrengthEditorState extends State<StrengthEditor> {
                               onChanged: locked
                                   ? null
                                   : (v) {
-                                      setState(() => sets[i].completed = v!);
+                                      setState(() {
+                                        sets[i].completed = v!;
+                                        if (v == true &&
+                                            error == '请至少勾选一组「本组已完成」后再保存') {
+                                          error = null;
+                                        }
+                                      });
                                       if (v == true) rest.start();
                                     },
                             ),

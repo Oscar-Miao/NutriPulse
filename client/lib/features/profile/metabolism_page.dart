@@ -40,7 +40,7 @@ class _MetabolismPageState extends State<MetabolismPage> {
   String method = 'mifflin';
   String eligibility = 'unknown';
   String? version, error;
-  bool busy = false, started = false, confirming = false;
+  bool busy = false, submitting = false, started = false, confirming = false;
 
   @override
   void didChangeDependencies() {
@@ -222,6 +222,7 @@ class _MetabolismPageState extends State<MetabolismPage> {
       if (!mounted) return;
       setState(() => confirming = false);
       if (!accepted) return;
+      setState(() => submitting = true);
       final saved = await app.api.put('/metabolism', {
         ...body,
         'preview_fingerprint': proposal['input_fingerprint'],
@@ -237,6 +238,7 @@ class _MetabolismPageState extends State<MetabolismPage> {
       if (mounted) {
         setState(() {
           busy = false;
+          submitting = false;
           confirming = false;
         });
       }
@@ -277,7 +279,7 @@ class _MetabolismPageState extends State<MetabolismPage> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !busy,
+    canPop: !submitting,
     child: Scaffold(
       appBar: AppBar(title: const Text('代谢与营养目标')),
       body: Form(

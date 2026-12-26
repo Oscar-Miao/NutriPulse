@@ -45,6 +45,7 @@ class _ChatPageState extends State<ChatPage> {
   String? pendingContent, taskStatus;
   bool allowExit = false, exiting = false;
   bool observing = false;
+  bool _autoSentInitial = false;
   bool? historyRetained;
   @override
   void initState() {
@@ -115,6 +116,17 @@ class _ChatPageState extends State<ChatPage> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+    final seed = widget.initialPrompt?.trim();
+    if (mounted &&
+        !_autoSentInitial &&
+        seed != null &&
+        seed.isNotEmpty &&
+        !ended &&
+        call == null) {
+      _autoSentInitial = true;
+      input.text = seed;
+      await send();
+    }
   }
 
   Future<void> send() async {
@@ -150,6 +162,17 @@ class _ChatPageState extends State<ChatPage> {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+    final seed = widget.initialPrompt?.trim();
+    if (mounted &&
+        !_autoSentInitial &&
+        seed != null &&
+        seed.isNotEmpty &&
+        !ended &&
+        call == null) {
+      _autoSentInitial = true;
+      input.text = seed;
+      await send();
+    }
   }
 
   void applyReply(Json reply) => setState(() {
@@ -177,6 +200,17 @@ class _ChatPageState extends State<ChatPage> {
       if (mounted) setState(() => error = e.toString());
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+    final seed = widget.initialPrompt?.trim();
+    if (mounted &&
+        !_autoSentInitial &&
+        seed != null &&
+        seed.isNotEmpty &&
+        !ended &&
+        call == null) {
+      _autoSentInitial = true;
+      input.text = seed;
+      await send();
     }
   }
 
@@ -275,6 +309,54 @@ class _ChatPageState extends State<ChatPage> {
                           ),
                         ),
                       ),
+                    if (busy &&
+                        pendingContent != null &&
+                        pendingContent!.isNotEmpty) ...[
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 340),
+                          margin: const EdgeInsets.only(bottom: 12),
+                          child: Panel(
+                            color: P.softGreen,
+                            child: Text(pendingContent!),
+                          ),
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 340),
+                          margin: const EdgeInsets.only(bottom: 12),
+                          child: Panel(
+                            color: Colors.white,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: P.blue,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    'AI 顾问正在结合你的热量预算、忌口与菜谱思考中（${agentStatusLabels[taskStatus] ?? '生成中'}，约需 10–25 秒）…',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: P.secondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                     if (proposal != null)
                       Panel(
                         color: const Color(0xFFF0F8FD),
@@ -382,12 +464,15 @@ class _ChatPageState extends State<ChatPage> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    IconButton.filled(
-                      onPressed:
-                          busy || ended || (call != null && !call!.terminal)
-                          ? null
-                          : send,
-                      icon: const Icon(Icons.send_rounded),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 22),
+                      child: IconButton.filled(
+                        onPressed:
+                            busy || ended || (call != null && !call!.terminal)
+                            ? null
+                            : send,
+                        icon: const Icon(Icons.send_rounded),
+                      ),
                     ),
                   ],
                 ),

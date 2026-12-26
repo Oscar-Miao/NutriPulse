@@ -430,7 +430,12 @@ class PageBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final body = ListView(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 112),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        10,
+        16,
+        MediaQuery.paddingOf(context).bottom + 132,
+      ),
       physics: const AlwaysScrollableScrollPhysics(),
       children: readOnly
           ? children

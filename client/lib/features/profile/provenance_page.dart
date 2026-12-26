@@ -159,7 +159,7 @@ class ProvenancePage extends StatefulWidget {
 class _ProvenancePageState extends State<ProvenancePage> {
   Json? state;
   bool started = false, busy = false, stale = false, snapshot = false;
-  bool confirming = false;
+  bool confirming = false, submitting = false;
   String group = '基础档案';
   String? error;
 
@@ -217,7 +217,10 @@ class _ProvenancePageState extends State<ProvenancePage> {
         '${row['label']}：${_valueText(row)}\n仅记录你已核对当前值和来源，不修改数值、历史目标或认定医学准确性。',
       );
       if (!approved || !mounted) return;
-      setState(() => confirming = false);
+      setState(() {
+        confirming = false;
+        submitting = true;
+      });
       final data = await app.api.post('/profile/fields/review', body);
       _validateCurrent(data);
       app.refresh();
@@ -241,6 +244,7 @@ class _ProvenancePageState extends State<ProvenancePage> {
       if (mounted) {
         setState(() {
           busy = false;
+          submitting = false;
           confirming = false;
         });
       }
@@ -253,7 +257,7 @@ class _ProvenancePageState extends State<ProvenancePage> {
     final groups = rows.map((row) => row.s('group')).toSet();
     final calculation = state?.obj('calculation') ?? <String, dynamic>{};
     return PopScope(
-      canPop: !busy,
+      canPop: !submitting,
       child: Scaffold(
         appBar: AppBar(title: const Text('字段来源与复核')),
         body: ListView(

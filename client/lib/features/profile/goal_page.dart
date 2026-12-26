@@ -25,7 +25,11 @@ class _GoalPageState extends State<GoalPage> {
       adjustment = TextEditingController();
   Json? state, proposal;
   String? goalType, error;
-  bool started = false, initialized = false, busy = false, confirming = false;
+  bool started = false,
+      initialized = false,
+      busy = false,
+      submitting = false,
+      confirming = false;
 
   @override
   void didChangeDependencies() {
@@ -226,12 +230,14 @@ class _GoalPageState extends State<GoalPage> {
       if (!mounted) return;
       setState(() => confirming = false);
       if (!accepted) return;
+      setState(() => submitting = true);
       await app.api.post('/goals', {
         ...body,
         'preview_fingerprint': result['input_fingerprint'],
       });
       app.refresh();
       if (mounted) {
+        setState(() => submitting = false);
         message(context, '阶段目标已更新');
         await load();
       }
@@ -241,6 +247,7 @@ class _GoalPageState extends State<GoalPage> {
       if (mounted) {
         setState(() {
           busy = false;
+          submitting = false;
           confirming = false;
         });
       }
@@ -251,7 +258,7 @@ class _GoalPageState extends State<GoalPage> {
   Widget build(BuildContext context) {
     final current = state?.obj('goal') ?? <String, dynamic>{};
     return PopScope(
-      canPop: !busy,
+      canPop: !submitting,
       child: Scaffold(
         appBar: AppBar(title: const Text('阶段目标详情')),
         body: SingleChildScrollView(
@@ -313,9 +320,40 @@ class _GoalPageState extends State<GoalPage> {
                       TextFormField(
                         controller: targetDate,
                         enabled: !busy,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: '目标日期（可不填）',
                           hintText: 'YYYY-MM-DD',
+                          suffixIcon: IconButton(
+                            tooltip: '选择目标日期',
+                            onPressed: busy
+                                ? null
+                                : () async {
+                                    final now = userToday();
+                                    final parsed = DateTime.tryParse(
+                                      targetDate.text.trim(),
+                                    );
+                                    var initial =
+                                        parsed ??
+                                        now.add(const Duration(days: 60));
+                                    if (initial.isBefore(now)) initial = now;
+                                    final picked = await showDatePicker(
+                                      context: context,
+                                      initialDate: initial,
+                                      firstDate: now,
+                                      lastDate: DateTime(2100),
+                                    );
+                                    if (picked != null && mounted) {
+                                      setState(() {
+                                        targetDate.text = dayString(picked);
+                                        proposal = null;
+                                      });
+                                    }
+                                  },
+                            icon: const Icon(
+                              Icons.calendar_today_outlined,
+                              size: 20,
+                            ),
+                          ),
                         ),
                         keyboardType: TextInputType.datetime,
                         validator: validateDate,

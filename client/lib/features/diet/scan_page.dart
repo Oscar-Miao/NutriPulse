@@ -61,7 +61,7 @@ class ScanPage extends StatefulWidget {
 class _ScanPageState extends State<ScanPage> {
   Json? scan;
   bool busy = false, started = false;
-  String? error;
+  String? error, errorCode;
   AgentCall? call;
   String? taskStatus;
   bool allowExit = false, exiting = false;
@@ -78,6 +78,8 @@ class _ScanPageState extends State<ScanPage> {
     setState(() {
       busy = true;
       error = null;
+      errorCode = null;
+      taskStatus = 'QUEUED';
     });
     try {
       final app = AppScope.of(context);
@@ -101,8 +103,20 @@ class _ScanPageState extends State<ScanPage> {
         if (mounted) setState(() => taskStatus = state.s('status'));
       });
       if (mounted) setState(() => scan = result);
+    } on ApiException catch (e) {
+      if (mounted) {
+        setState(() {
+          error = e.message;
+          errorCode = e.code.isEmpty ? null : e.code;
+        });
+      }
     } on Exception catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) {
+        setState(() {
+          error = e.toString();
+          errorCode = null;
+        });
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -114,17 +128,32 @@ class _ScanPageState extends State<ScanPage> {
   }
 
   Future<void> query() async {
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      error = null;
+      errorCode = null;
+    });
     try {
       final result = await call!.query();
       if (mounted) {
         setState(() {
           scan = result;
           error = null;
+          errorCode = null;
         });
+        message(context, '已获取到最新识别结果');
       }
     } on ApiException catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) {
+        setState(() {
+          error = e.message;
+          errorCode = e.code.isEmpty ? null : e.code;
+        });
+        message(
+          context,
+          '任务状态：${agentStatusLabels[taskStatus] ?? taskStatus ?? '未完成'}（${e.message}）',
+        );
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -172,7 +201,7 @@ class _ScanPageState extends State<ScanPage> {
         if (!didPop) runTask(context, leave);
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('AI Food Scanner')),
+        appBar: AppBar(title: const Text('拍照识餐')),
         body: PageBody(
           children: [
             ClipRRect(
@@ -200,10 +229,17 @@ class _ScanPageState extends State<ScanPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(error!, style: const TextStyle(color: P.red)),
+                    if (errorCode != null) ...[
+                      const SizedBox(height: 4),
+                      note('错误码：$errorCode'),
+                    ],
                     const SizedBox(height: 12),
                     if (call?.id == null || call!.terminal)
-                      action('重试识别', identify),
-                    if (call?.id != null) action('查询任务状态', busy ? null : query),
+                      action(busy ? '正在重试…' : '重试识别', busy ? null : identify),
+                    if (call?.id != null) ...[
+                      const SizedBox(height: 8),
+                      action(busy ? '查询中…' : '查询任务状态', busy ? null : query),
+                    ],
                     FutureBuilder<Json>(
                       future: app.device.photoPolicy(),
                       builder: (context, policy) {

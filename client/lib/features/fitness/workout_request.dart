@@ -145,30 +145,18 @@ class WorkoutPendingBanner extends StatelessWidget {
                           !await confirm(
                             context,
                             '提交这份运动草稿？',
-                            const JsonEncoder.withIndent(
-                              '  ',
-                            ).convert(request.write.payload),
+                            _workoutSummaryText(request.write.payload),
                             label: '提交草稿',
                           )) {
                         return;
                       }
                       await request.submit(app);
+                      if (context.mounted) message(context, '运动记录已提交保存');
                     }),
                   ),
                   pill(
                     '查看内容 / 放弃重试',
-                    onTap: () => runTask(context, () async {
-                      if (await confirm(
-                        context,
-                        '删除本机运动待处理内容？',
-                        '${const JsonEncoder.withIndent('  ').convert(request.write.payload)}\n\n'
-                            '${request.prepared ? '请求可能已在云端保存，请先核对账本。' : '草稿尚未发送。'}删除只影响本机待处理内容。',
-                        label: '删除本机内容',
-                      )) {
-                        await app.device.write('pending_workout', null);
-                        app.refresh();
-                      }
-                    }),
+                    onTap: () => _openPendingWorkoutSheet(context, app, request),
                   ),
                 ],
               ),
@@ -178,4 +166,117 @@ class WorkoutPendingBanner extends StatelessWidget {
       },
     );
   }
+}
+
+String _workoutSummaryText(Json payload) {
+  const intensityMap = {'low': '低强度', 'moderate': '中强度', 'high': '高强度'};
+  final type = payload.s('workout_type');
+  final typeLabel = workoutNames[type] ?? (type.isEmpty ? '运动' : type);
+  final customName = payload.s('custom_name');
+  final sets = (payload['sets'] as List?) ?? const [];
+  final lines = <String>[
+    '日期：${payload['local_date'] ?? '--'}',
+    '项目：${customName.isNotEmpty ? '$typeLabel（$customName）' : typeLabel}',
+    if (payload['intensity'] != null)
+      '强度：${intensityMap[payload['intensity']] ?? payload['intensity']}',
+    if (payload['minutes'] != null) '时长：${display(payload['minutes'])} 分钟',
+    if (payload['kcal'] != null) '消耗：${display(payload['kcal'])} kcal',
+    if (sets.isNotEmpty) '力量组数：共 ${sets.length} 组',
+  ];
+  return lines.join('\n');
+}
+
+Future<void> _openPendingWorkoutSheet(
+  BuildContext context,
+  AppController app,
+  WorkoutRequest request,
+) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: P.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (sheetCtx) => Padding(
+      padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  request.prepared ? '待确认的运动记录' : '尚未发送的运动草稿',
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.pop(sheetCtx),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Panel(
+            color: P.background,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _workoutSummaryText(request.write.payload),
+                  style: const TextStyle(fontSize: 14, height: 1.55),
+                ),
+                const SizedBox(height: 6),
+                note(
+                  request.prepared
+                      ? '说明：该请求已尝试发送到云端，可能已经保存成功。放弃前建议先核对今日运动账本，删除仅清除本机待重试记录。'
+                      : '说明：该草稿尚未发送到云端，可直接提交或清除。',
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          action(
+            request.prepared ? '使用原内容重试提交' : '立即提交草稿',
+            () => runTask(sheetCtx, () async {
+              await request.submit(app);
+              if (sheetCtx.mounted) {
+                Navigator.pop(sheetCtx);
+                message(context, '运动记录已提交保存');
+              }
+            }),
+          ),
+          const SizedBox(height: 10),
+          action(
+            '放弃并清除本机待处理记录',
+            () => runTask(sheetCtx, () async {
+              if (!await confirm(
+                sheetCtx,
+                '删除本机运动待处理内容？',
+                '${_workoutSummaryText(request.write.payload)}\n\n'
+                    '${request.prepared ? '请求可能已在云端保存，请先核对账本。' : '草稿尚未发送。'}删除只影响本机待处理内容。',
+                label: '删除本机内容',
+              )) {
+                return;
+              }
+              await app.device.write('pending_workout', null);
+              app.refresh();
+              if (sheetCtx.mounted) {
+                Navigator.pop(sheetCtx);
+                message(context, '已清除本机待处理运动记录');
+              }
+            }),
+            color: P.red,
+            icon: Icons.delete_outline_rounded,
+          ),
+        ],
+      ),
+    ),
+  );
 }

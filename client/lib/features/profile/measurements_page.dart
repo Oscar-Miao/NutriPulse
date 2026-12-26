@@ -53,7 +53,7 @@ class _MeasurementsPageState extends State<MeasurementsPage> {
   Future<void> initialize() async {
     final app = AppScope.of(context);
     setState(() {
-      saving = true;
+      loading = true;
       error = null;
     });
     try {
@@ -105,7 +105,7 @@ class _MeasurementsPageState extends State<MeasurementsPage> {
         });
       }
     } finally {
-      if (mounted) setState(() => saving = false);
+      if (mounted) setState(() => loading = false);
     }
   }
 
@@ -367,8 +367,9 @@ class _MeasurementsPageState extends State<MeasurementsPage> {
             children: [
               if (saving || loading) const LinearProgressIndicator(),
               if (error != null) note(error!, color: P.red),
-              if (!initialized && !saving) action('重新读取本机待处理测量', initialize),
-              if (!initialized && canDiscard && !saving)
+              if (!initialized && !loading && !saving)
+                action('重新读取本机待处理测量', initialize),
+              if (!initialized && canDiscard && !loading && !saving)
                 action('清除本机待处理测量', abandon),
               if (initialized)
                 Panel(
