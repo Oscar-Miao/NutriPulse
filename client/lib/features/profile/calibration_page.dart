@@ -17,7 +17,8 @@ class _CalibrationPageState extends State<CalibrationPage> {
       reviewed = false,
       started = false,
       busy = false,
-      confirming = false;
+      confirming = false,
+      submitting = false;
   String? error;
 
   @override
@@ -249,12 +250,14 @@ class _CalibrationPageState extends State<CalibrationPage> {
       if (!mounted) return;
       setState(() => confirming = false);
       if (!accepted) return;
+      setState(() => submitting = true);
       await app.api.post('/metabolism/calibrations', {
         ...body,
         'preview_fingerprint': result['input_fingerprint'],
       });
       app.refresh();
       if (mounted) {
+        setState(() => submitting = false);
         message(context, '计算来源已更新');
         await load();
       }
@@ -264,6 +267,7 @@ class _CalibrationPageState extends State<CalibrationPage> {
       if (mounted) {
         setState(() {
           busy = false;
+          submitting = false;
           confirming = false;
         });
       }
@@ -391,7 +395,7 @@ class _CalibrationPageState extends State<CalibrationPage> {
     final mode = state?.obj('metabolism').s('tdee_method'),
         active = state?.obj('calibration') ?? <String, dynamic>{};
     return PopScope(
-      canPop: !busy,
+      canPop: !submitting,
       child: Scaffold(
         appBar: AppBar(title: const Text('14–28 天趋势校准')),
         body: SingleChildScrollView(

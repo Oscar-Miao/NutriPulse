@@ -17,7 +17,11 @@ class _AvatarPageState extends State<AvatarPage> {
   Json? current;
   Uint8List? selected;
   PendingWrite? pending;
-  bool started = false, initialized = false, busy = false, dirty = false;
+  bool started = false,
+      initialized = false,
+      busy = false,
+      submitting = false,
+      dirty = false;
   String? error;
 
   @override
@@ -132,6 +136,7 @@ class _AvatarPageState extends State<AvatarPage> {
     }
     setState(() {
       busy = true;
+      submitting = true;
       error = null;
     });
     try {
@@ -170,7 +175,12 @@ class _AvatarPageState extends State<AvatarPage> {
     } on Exception catch (failure) {
       if (mounted) setState(() => error = failure.toString());
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          submitting = false;
+        });
+      }
     }
   }
 
@@ -186,6 +196,7 @@ class _AvatarPageState extends State<AvatarPage> {
     if (!mounted) return;
     setState(() {
       busy = true;
+      submitting = true;
       error = null;
     });
     try {
@@ -193,17 +204,25 @@ class _AvatarPageState extends State<AvatarPage> {
       pending = null;
       selected = null;
       dirty = false;
-      if (mounted) await initialize();
+      if (mounted) {
+        setState(() => submitting = false);
+        await initialize();
+      }
     } on Exception catch (failure) {
       if (mounted) setState(() => error = failure.toString());
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          submitting = false;
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !busy,
+    canPop: !submitting,
     child: Scaffold(
       appBar: AppBar(title: const Text('个人头像')),
       body: SingleChildScrollView(
