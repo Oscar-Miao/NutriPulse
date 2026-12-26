@@ -4,6 +4,29 @@ import 'package:image_picker/image_picker.dart';
 import 'data.dart';
 import 'device_ports.dart';
 
+/// Recursively converts Flutter MethodChannel `Map<Object?, Object?>` / `List<Object?>`
+/// payloads into typed `Map<String, dynamic>` (`Json`) structures so nested `is Json`
+/// checks and `jsonEncode` work reliably on real Android devices.
+dynamic _deepNormalizePlatformValue(dynamic value) {
+  if (value is Map) {
+    final result = <String, dynamic>{};
+    for (final entry in value.entries) {
+      if (entry.key is! String) {
+        throw PlatformException(
+          code: 'HEALTH_INVALID_RESPONSE',
+          message: '平台响应包含非字符串键',
+        );
+      }
+      result[entry.key as String] = _deepNormalizePlatformValue(entry.value);
+    }
+    return result;
+  }
+  if (value is List) {
+    return value.map(_deepNormalizePlatformValue).toList();
+  }
+  return value;
+}
+
 /// Unified cross-platform device boundary (Ports & Adapters).
 /// - Android: delegates secure storage, Health Connect, reminders, and files to Kotlin MethodChannel.
 /// - iOS / Web / Desktop: provides safe cross-platform fallbacks (CoreMotion pedometer, image_picker, cloud config).
@@ -139,11 +162,16 @@ class NativeDevice implements HealthPlatformPort {
     if (!_useAndroidChannel) {
       return {'samples': <Json>[], 'energy_allowed': false};
     }
-    return object(
-      await channel.invokeMethod('healthSamples', {
-        'requestPermission': requestPermission,
-      }),
-    );
+    final value = await channel.invokeMethod('healthSamples', {
+      'requestPermission': requestPermission,
+    });
+    if (value is! Map || value.keys.any((key) => key is! String)) {
+      throw PlatformException(
+        code: 'HEALTH_INVALID_RESPONSE',
+        message: '健康样本响应格式无效',
+      );
+    }
+    return _deepNormalizePlatformValue(value) as Json;
   }
 
   Future<Json> healthAccess({bool requestPermission = true}) async {
@@ -162,7 +190,7 @@ class NativeDevice implements HealthPlatformPort {
         message: '健康授权响应格式无效',
       );
     }
-    return object(value);
+    return _deepNormalizePlatformValue(value) as Json;
   }
 
   Future<Json> healthBodyPage(String kind, Json? cursor) async {
@@ -179,7 +207,7 @@ class NativeDevice implements HealthPlatformPort {
         message: '健康同步页响应格式无效',
       );
     }
-    return object(value);
+    return _deepNormalizePlatformValue(value) as Json;
   }
 
   Future<void> ensureHealthBodyAccess(String kind, String historyMode) async {
