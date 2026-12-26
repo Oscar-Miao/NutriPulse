@@ -181,6 +181,64 @@ class AuthAdminAndQuotaTest(unittest.TestCase):
         status, revoked = self.call("GET", "/api/v1/auth/me", token=alice_token)
         self.assertEqual(status, 401)
 
+    def test_cloud_mode_rejects_static_api_token_and_admin_password_rotation_revokes_sessions(self):
+        from app.application.auth.service import AuthService
+        from app.config import ServerConfig
+
+        with patch.dict(
+            os.environ,
+            {
+                "NUTRIPULSE_MODE": "cloud",
+                "NUTRIPULSE_API_TOKEN": "b" * 32,
+                "NUTRIPULSE_ADMIN_PASSWORD": "AdminPass123",
+            },
+            clear=False,
+        ):
+            cloud_server = NutriPulseServer(("127.0.0.1", 0), config=ServerConfig.from_env())
+            cloud_port = cloud_server.server_address[1]
+            cloud_thread = threading.Thread(target=cloud_server.serve_forever, daemon=True)
+            cloud_thread.start()
+            try:
+                def call_cloud(method: str, path: str, body: dict | None = None, token: str | None = None):
+                    conn = http.client.HTTPConnection("127.0.0.1", cloud_port, timeout=5)
+                    headers = {}
+                    raw = None
+                    if token:
+                        headers["Authorization"] = f"Bearer {token}"
+                    if body is not None:
+                        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                        headers["Content-Type"] = "application/json"
+                    conn.request(method, path, body=raw, headers=headers)
+                    resp = conn.getresponse()
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+
+                # Static NUTRIPULSE_API_TOKEN must NOT bypass login in cloud mode
+                status, err = call_cloud("GET", "/api/v1/profile", token="b" * 32)
+                self.assertEqual(status, 401)
+                self.assertEqual(err["code"], "UNAUTHORIZED")
+
+                # Real session login works
+                status, login = call_cloud("POST", "/api/v1/auth/login", {"username": "admin", "password": "AdminPass123"})
+                self.assertEqual(status, 200)
+                old_session = login["data"]["access_token"]
+                status, _ = call_cloud("GET", "/api/v1/auth/me", token=old_session)
+                self.assertEqual(status, 200)
+
+                # Rotating NUTRIPULSE_ADMIN_PASSWORD updates DB hash and revokes existing admin sessions
+                with patch.dict(os.environ, {"NUTRIPULSE_ADMIN_PASSWORD": "NewStrongPass!99"}, clear=False):
+                    AuthService().ensure_default_admin()
+                status, _ = call_cloud("GET", "/api/v1/auth/me", token=old_session)
+                self.assertEqual(status, 401)
+                status, _ = call_cloud("POST", "/api/v1/auth/login", {"username": "admin", "password": "AdminPass123"})
+                self.assertEqual(status, 401)
+                status, relogin = call_cloud("POST", "/api/v1/auth/login", {"username": "admin", "password": "NewStrongPass!99"})
+                self.assertEqual(status, 200)
+                self.assertTrue(relogin["data"]["access_token"])
+            finally:
+                cloud_server.shutdown()
+                cloud_server.server_close()
+                cloud_thread.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

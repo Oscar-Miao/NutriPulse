@@ -137,6 +137,37 @@ class LLMProviderTest(unittest.TestCase):
         self.assertEqual(last_body["model"], "vision-model")
         self.assertEqual(last_body["messages"][1]["content"][1]["type"], "image_url")
 
+    def test_openai_provider_retries_when_json_mode_returns_empty_content(self):
+        cfg = LLMConfig(
+            base_url=f"http://127.0.0.1:{self.port}/v1",
+            api_key="sk-unit-test",
+            model="deepseek-chat",
+        )
+        provider = OpenAICompatibleProvider(cfg)
+        orig_post = _FakeOpenAIHandler.do_POST
+
+        def _empty_then_valid(handler):
+            length = int(handler.headers.get("Content-Length", "0"))
+            body = json.loads(handler.rfile.read(length).decode("utf-8"))
+            _FakeOpenAIHandler.calls.append({"path": handler.path, "auth": handler.headers.get("Authorization"), "body": body})
+            content = "" if "response_format" in body else '{"reply":"重试后成功返回","proposal":null}'
+            raw = json.dumps({"choices": [{"message": {"role": "assistant", "content": content}}]}, ensure_ascii=False).encode("utf-8")
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(raw)))
+            handler.end_headers()
+            handler.wfile.write(raw)
+
+        _FakeOpenAIHandler.do_POST = _empty_then_valid
+        try:
+            out = provider.invoke("food_chat", {"messages": [{"role": "user", "content": "推荐高蛋白晚餐"}], "context": {}})
+            self.assertEqual(out["reply"], "重试后成功返回")
+            self.assertEqual(len(_FakeOpenAIHandler.calls), 2)
+            self.assertIn("response_format", _FakeOpenAIHandler.calls[0]["body"])
+            self.assertNotIn("response_format", _FakeOpenAIHandler.calls[1]["body"])
+        finally:
+            _FakeOpenAIHandler.do_POST = orig_post
+
     def test_cached_model_provider_hits_sqlite_cache_and_tracks_stats(self):
         inner = _CountingProvider({"title": "弹性休整", "reason": "今天太累先拉伸"})
         cached = CachedModelProvider(inner, repository=CacheRepository(), ttl_sec=3600)

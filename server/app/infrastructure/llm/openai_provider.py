@@ -179,30 +179,52 @@ class OpenAICompatibleProvider(ModelProvider):
             "model": model,
             "messages": messages,
             "temperature": 0.2 if agent_type != "decision_card_polish" else 0.4,
-            "max_tokens": 1200,
+            "max_tokens": 1400,
             "response_format": {"type": "json_object"},
         }
+
+        def _extract_from_response(resp_status: int, resp_raw: bytes) -> dict:
+            if not 200 <= resp_status < 300:
+                raise ApiError("AGENT_UNAVAILABLE", f"大模型服务返回 HTTP {resp_status}", 503)
+            if len(resp_raw) > 2 * 1024 * 1024:
+                raise ApiError("AGENT_INVALID_RESPONSE", "模型响应过大", 502)
+            try:
+                envelope = json.loads(resp_raw.decode("utf-8"))
+                choices = envelope.get("choices") or []
+                message = choices[0]["message"]
+                content = message.get("content") or ""
+            except (UnicodeError, ValueError, KeyError, IndexError, TypeError) as error:
+                raise ApiError("AGENT_INVALID_RESPONSE", "模型响应协议格式异常", 502) from error
+            return PromptRegistry.extract_json(content)
+
         status, raw = self._post_chat(url, api_key, request_body, eff_timeout, operation)
 
         # Some OpenAI-compatible gateways/models reject response_format=json_object with HTTP 400.
+        used_fallback = False
         if status == 400:
+            used_fallback = True
             fallback_body = {k: v for k, v in request_body.items() if k != "response_format"}
             status, raw = self._post_chat(url, api_key, fallback_body, eff_timeout, operation)
 
-        if not 200 <= status < 300:
-            raise ApiError("AGENT_UNAVAILABLE", f"大模型服务返回 HTTP {status}", 503)
-        if len(raw) > 2 * 1024 * 1024:
-            raise ApiError("AGENT_INVALID_RESPONSE", "模型响应过大", 502)
-
         try:
-            envelope = json.loads(raw.decode("utf-8"))
-            choices = envelope.get("choices") or []
-            message = choices[0]["message"]
-            content = message.get("content") or ""
-        except (UnicodeError, ValueError, KeyError, IndexError, TypeError) as error:
-            raise ApiError("AGENT_INVALID_RESPONSE", "模型响应协议格式异常", 502) from error
+            result = _extract_from_response(status, raw)
+        except ApiError as first_error:
+            # DeepSeek/OpenAI-compatible models occasionally return empty content under response_format=json_object.
+            if first_error.code == "AGENT_INVALID_RESPONSE" and not used_fallback:
+                retry_messages = list(messages) + [
+                    {"role": "user", "content": "请务必只输出一个合法的 JSON 对象，不要留空或附加说明。"}
+                ]
+                retry_body = {
+                    "model": model,
+                    "messages": retry_messages,
+                    "temperature": 0.2,
+                    "max_tokens": 1800,
+                }
+                retry_status, retry_raw = self._post_chat(url, api_key, retry_body, eff_timeout, operation)
+                result = _extract_from_response(retry_status, retry_raw)
+            else:
+                raise
 
-        result = PromptRegistry.extract_json(content)
         if agent_type == "nutrition_diagnosis" and not result.get("model"):
             result["model"] = model
         return result

@@ -127,7 +127,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self, admin_only: bool = False) -> str:
         # 1. Check multi-user session token first (supports multiple isolated users & admin role).
-        token = os.environ.get("NUTRIPULSE_API_TOKEN", "")
         authorization = self.headers.get("Authorization", "")
         if authorization:
             session = auth_service.resolve_session(authorization)
@@ -135,7 +134,11 @@ class Handler(BaseHTTPRequestHandler):
                 if admin_only and session["role"] != "admin":
                     raise ApiError("FORBIDDEN", "此操作仅限管理员执行", 403)
                 return session["user_id"]
-        # 2. Check server-side administrator bearer token (bound to DEFAULT_USER_ID).
+        # 2. Cloud mode strictly requires real user_sessions tokens; never accept static API token bypass.
+        if self._config().is_cloud:
+            raise ApiError("UNAUTHORIZED", "访问凭据无效或已过期，请重新登录", 401)
+        # 3. Local development / test fallback: optional static bearer token bound to DEFAULT_USER_ID.
+        token = os.environ.get("NUTRIPULSE_API_TOKEN", "")
         if not token:
             if authorization:
                 raise ApiError("UNAUTHORIZED", "登录状态已失效，请重新登录", 401)

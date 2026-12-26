@@ -154,15 +154,30 @@ class AuthService:
         self.quota = quota_service or QuotaService()
 
     def ensure_default_admin(self) -> None:
-        """Ensure the seeded local-user has an active admin login account."""
+        """Ensure the seeded local-user has an active admin login account, syncing password if rotated via env."""
         admin_username = os.environ.get("NUTRIPULSE_ADMIN_USERNAME", "admin").strip() or "admin"
-        admin_password = os.environ.get("NUTRIPULSE_ADMIN_PASSWORD", "admin123456").strip() or "admin123456"
+        env_password = os.environ.get("NUTRIPULSE_ADMIN_PASSWORD", "").strip()
+        admin_password = env_password or "admin123456"
         stamp = utc_now()
         with transaction() as db:
-            has_admin = db.execute(
-                "SELECT 1 FROM user_accounts WHERE role='admin' LIMIT 1"
+            has_table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_accounts'"
             ).fetchone()
-            if has_admin is not None:
+            if has_table is None:
+                return
+            existing = db.execute(
+                "SELECT user_id, username, password_hash FROM user_accounts WHERE role='admin' LIMIT 1"
+            ).fetchone()
+            if existing is not None:
+                if env_password and not verify_password(env_password, existing["password_hash"]):
+                    db.execute(
+                        "UPDATE user_accounts SET password_hash=?, updated_at=? WHERE user_id=?",
+                        (hash_password(env_password), stamp, existing["user_id"]),
+                    )
+                    db.execute(
+                        "UPDATE user_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+                        (stamp, existing["user_id"]),
+                    )
                 return
             user = db.execute("SELECT id FROM users WHERE id=?", (DEFAULT_USER_ID,)).fetchone()
             if user is None:
@@ -173,6 +188,15 @@ class AuthService:
                 ) VALUES (?, ?, ?, 'admin', 'ACTIVE', 200, '系统默认管理员', 'system', ?, ?, ?)""",
                 (DEFAULT_USER_ID, admin_username, hash_password(admin_password), stamp, stamp, stamp),
             )
+
+    def revoke_all_sessions(self) -> int:
+        """Revoke all active sessions across all users (e.g. after security credential rotation)."""
+        stamp = utc_now()
+        with transaction() as db:
+            return db.execute(
+                "UPDATE user_sessions SET revoked_at=? WHERE revoked_at IS NULL",
+                (stamp,),
+            ).rowcount
 
     def register(self, data: dict) -> dict:
         username = str(data.get("username") or "").strip()

@@ -19,11 +19,13 @@ class ApiClient {
   String baseUrl;
   String token;
   final http.Client _client;
+  final VoidCallback? onUnauthorized;
 
   ApiClient({
     this.baseUrl = 'https://nutripulse.dorachan.top',
     this.token = '',
     http.Client? client,
+    this.onUnauthorized,
   }) : _client = client ?? http.Client();
 
   Future<Json> get(String path) => request('GET', path);
@@ -185,6 +187,12 @@ class ApiClient {
         final msg = body.s('message').isNotEmpty
             ? body.s('message')
             : '云端服务暂时繁忙（HTTP ${streamed.statusCode}），请稍后重试';
+        if (streamed.statusCode == 401 &&
+            token.isNotEmpty &&
+            !path.startsWith('/auth/login') &&
+            !path.startsWith('/auth/register')) {
+          onUnauthorized?.call();
+        }
         throw ApiException(
           msg,
           code: body.s('code').isNotEmpty ? body.s('code') : 'HTTP_${streamed.statusCode}',
