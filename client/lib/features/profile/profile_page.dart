@@ -124,6 +124,95 @@ class ProfilePage extends StatelessWidget {
                     children: [
                       Expanded(child: metric('身高', p['height_cm'], unit: 'cm')),
                       Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              activityNames[p.s('activity_level')] ?? '--',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                color: P.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            const Text(
+                              '日常活动',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: P.secondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              p['formula_sex'] == 'male'
+                                  ? '男性'
+                                  : p['formula_sex'] == 'female'
+                                  ? '女性'
+                                  : '未设置',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                color: P.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            const Text(
+                              '代谢公式',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: P.secondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  note('出生日期 ${p['birth_date'] ?? '未填写'}'),
+                  note(
+                    '职业活动 ${occupationActivityNames[p['occupation_activity']] ?? '未填写'} · 日常平均步数 ${p['average_steps_per_day'] ?? '未知'}（自填）',
+                  ),
+                  note(
+                    p['activity_profile_source'] == 'user_reported'
+                        ? '自填活动画像 · 更新 ${_fmtTimestamp(p['activity_profile_updated_at'])} · 版本 ${p['activity_profile_version']}；并非设备验证。'
+                        : '活动画像来源未核实；既有活动等级不代表职业或步数已确认。',
+                  ),
+                ],
+              ),
+            ),
+            Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  section(
+                    '体重与身体测量',
+                    trailing: pill(
+                      '记录',
+                      color: P.blue,
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const MeasurementsPage(),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      Expanded(
                         child: metric(
                           '体重',
                           m['weight_kg'],
@@ -139,22 +228,18 @@ class ProfilePage extends StatelessWidget {
                           digits: 1,
                         ),
                       ),
+                      Expanded(
+                        child: metric(
+                          '腰围',
+                          m['waist_cm'],
+                          unit: 'cm',
+                          digits: 1,
+                        ),
+                      ),
                     ],
                   ),
-                  note(
-                    '出生日期 ${p['birth_date'] ?? '未填写'} · ${activityNames[p.s('activity_level')] ?? ''}',
-                  ),
-                  note(
-                    '职业活动 ${occupationActivityNames[p['occupation_activity']] ?? '未填写'} · 日常平均步数 ${p['average_steps_per_day'] ?? '未知'}（自填）',
-                  ),
-                  note(
-                    p['activity_profile_source'] == 'user_reported'
-                        ? '自填活动画像 · 更新 ${_fmtTimestamp(p['activity_profile_updated_at'])} · 版本 ${p['activity_profile_version']}；并非设备验证。'
-                        : '活动画像来源未核实；既有活动等级不代表职业或步数已确认。',
-                  ),
-                  note(
-                    '腰围 ${m['waist_cm'] ?? '未记录'} cm · 测量 ${_fmtTimestamp(m['measured_at'])}',
-                  ),
+                  const SizedBox(height: 6),
+                  note('最近测量 ${_fmtTimestamp(m['measured_at'])}'),
                   if (data['measurement_time_status'] == 'unknown')
                     note(
                       '这条历史测量的时间未核实，不能确认它是最新测量，也不能用于自动估算；请补录带时区的实际测量。',
@@ -162,6 +247,7 @@ class ProfilePage extends StatelessWidget {
                     ),
                   if (data['measurement_review'] != null)
                     MeasurementReview(data: data.obj('measurement_review')),
+                  const SizedBox(height: 6),
                   action(
                     '记录测量 / 查看历史',
                     () => Navigator.push(

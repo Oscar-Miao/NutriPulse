@@ -30,11 +30,23 @@ class _NutriPulseStartState extends State<NutriPulseStart> {
   String? unauthenticatedUrl;
   Object? error;
   bool loading = true;
+  bool _handlingUnauthorized = false;
 
   @override
   void initState() {
     super.initState();
     load();
+  }
+
+  Future<void> _handleUnauthorized() async {
+    if (_handlingUnauthorized || !mounted) return;
+    _handlingUnauthorized = true;
+    try {
+      await widget.device.clearCredentials();
+      if (mounted) await load();
+    } finally {
+      _handlingUnauthorized = false;
+    }
   }
 
   Future<void> load() async {
@@ -61,7 +73,11 @@ class _NutriPulseStartState extends State<NutriPulseStart> {
         controller?.api.close(force: true);
         controller?.dispose();
         controller = AppController(
-          ApiClient(baseUrl: url, token: token),
+          ApiClient(
+            baseUrl: url,
+            token: token,
+            onUnauthorized: _handleUnauthorized,
+          ),
           widget.device,
           onSignedOut: load,
         );

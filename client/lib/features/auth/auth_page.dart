@@ -42,10 +42,13 @@ class _AuthPageState extends State<AuthPage> {
   void initState() {
     super.initState();
     final initial = widget.initialUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    _baseUrl =
-        (initial.isEmpty || initial.startsWith('http://10.0.2.2'))
-            ? defaultCloudUrl
-            : initial;
+    final isStaleLan =
+        initial.isEmpty ||
+        initial.startsWith('http://10.') ||
+        initial.startsWith('http://192.168.') ||
+        initial.startsWith('http://172.') ||
+        initial.startsWith('http://localhost');
+    _baseUrl = isStaleLan ? defaultCloudUrl : initial;
   }
 
   @override

@@ -174,13 +174,19 @@ class _EatPageState extends State<EatPage> {
     }
   }
 
-  void _scheduleAutoLoad(bool hasTarget) {
-    if (!hasTarget || busy || recommendations != null || error != null) return;
+  void _scheduleAutoLoad(bool hasTarget, bool isActiveTab) {
+    if (!isActiveTab || !hasTarget || busy || recommendations != null || error != null) {
+      return;
+    }
     final key = '$seenRevision|$pageDay|$meal|$scenario';
     if (_autoLoadedKey == key) return;
     _autoLoadedKey = key;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && recommendations == null && !busy && error == null) {
+      if (mounted &&
+          AppScope.of(context).tab == 2 &&
+          recommendations == null &&
+          !busy &&
+          error == null) {
         recommend();
       }
     });
@@ -210,7 +216,7 @@ class _EatPageState extends State<EatPage> {
         final remaining = summary.obj('energy')['remaining_kcal'];
         final proteinNow = summary.obj('macros')['protein_g'];
         final proteinTarget = summary.obj('target')['protein_g'];
-        _scheduleAutoLoad(hasTarget);
+        _scheduleAutoLoad(hasTarget, app.tab == 2);
 
         final items = recommendations?.rows('items') ?? const <Json>[];
         final activeIdx = items.isEmpty
